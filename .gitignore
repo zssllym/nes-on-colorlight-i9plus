@@ -1,0 +1,44 @@
+# ---- build outputs -------------------------------------------------------
+build/
+*.bit
+*.fasm
+*.json
+!nix/*.json
+*.log
+*.sv2v.v
+*.vvp
+*.vcd
+*.fst
+
+# ---- ESP32 / ESP-IDF -----------------------------------------------------
+mcu/esp32s3_usb_bridge/build/
+mcu/*/sdkconfig.old
+mcu/*/managed_components/
+mcu/*/dependencies.lock
+
+# ---- generated simulation artifacts -------------------------------------
+sim/**/frames*/
+sim/**/*.ppm
+sim/**/*.png.tmp
+# generated disk images / hex dumps for the FAT32 + integration benches
+sim/fat32/*.hex
+sim/fat32/*.img
+sim/integration/*.hex
+sim/integration/*.img
+sim/integration/log/
+sim/integration/rtl_snapshot/
+sim/sdcard/*.hex
+
+# ---- reference material (third-party, kept locally, not redistributed) ---
+ref/
+# third-party test ROMs / homebrew: keep locally, do not publish
+roms/demo_nes15.nes
+roms/official_only.nes
+roms/ppu_vbl_nmi.nes
+roms/*.hex
+roms/*.hex.size
+
+# ---- editor / OS ---------------------------------------------------------
+.DS_Store
+*.swp
+/tmp/

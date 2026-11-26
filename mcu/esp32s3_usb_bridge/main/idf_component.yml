@@ -1,0 +1,4 @@
+## Pulls the official ESP USB HID host class driver from the component registry.
+dependencies:
+  idf: ">=5.0"
+  usb_host_hid: "^1.0.1"

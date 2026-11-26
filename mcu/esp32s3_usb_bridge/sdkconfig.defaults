@@ -1,0 +1,13 @@
+# ESP32-S3 native USB OTG
+CONFIG_IDF_TARGET="esp32s3"
+# Let the host traverse hubs (nice if you want a powered hub for VBUS)
+CONFIG_USB_HOST_HUBS_SUPPORTED=y
+# Console on UART0 so the "COM" USB-C port still works while "USB" is an OTG host
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+# 115200 console keeps the log readable next to the 115200 bridge UART
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+# 1 kHz tick: the 60 Hz UART frame sender and every PRESS duration are expressed
+# in milliseconds, and with the default 100 Hz tick every pdMS_TO_TICKS() rounds
+# to 10 ms - which silently turned `RESEND_MS 16` into a 10 ms period (~97 Hz)
+# and `PRESS <name> 5` into a 10-20 ms press.  At 1 kHz they mean what they say.
+CONFIG_FREERTOS_HZ=1000

@@ -1,0 +1,5 @@
+volume: superfloppy FAT32, spc=1, reserved=32, fats=2, fat_sectors=8, data_start=48, total_sectors=560, last_cluster=445
+menu order (sel 0..2):
+  sel=0 name=BIG129.NES size=132196 (130 KiB) first_cluster=5 clusters=259 fnv1a=1e4ba29765da3408
+  sel=1 name=MID65.NES size=66590 (66 KiB) first_cluster=264 clusters=131 fnv1a=9e6d220a83f268e2
+  sel=2 name=SMALL25.NES size=25607 (26 KiB) first_cluster=395 clusters=51 fnv1a=21569fc387f72fff
