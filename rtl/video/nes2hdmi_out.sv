@@ -91,8 +91,22 @@ module nes2hdmi_out #(
     // the mode upstream NESTang itself runs).  See rtl/board/clk_gen.v for how
     // each pixel clock is produced from the 25 MHz reference.
     localparam int SRC_W       = 256;   // NES visible width
+`ifdef FULL240
+    // PROTOTYPE (off by default): scan out all 240 NES scanlines instead of
+    // 224, so 720 / 240 = exactly 3.0 and 480 / 240 = exactly 2.0.  The
+    // vertical repeat pattern becomes period-3 and uniform, at the cost of
+    // showing 8 rows of top and bottom overscan (which some games fill with
+    // junk).  Enable with: make DEFS="-DRES_720P -DFULL240"
+    localparam int SRC_H       = 240;   // all NES scanlines: exact 3x to 720
+    localparam int Y_OFFSET    = 0;     // no top-overscan crop
+`else
     localparam int SRC_H       = 224;   // NES visible height
     localparam int Y_OFFSET    = 8;     // skip 8 lines of top overscan
+`endif
+    // Byte offset of the first visible source row inside a 256x240 bank (one
+    // bank row = 256 entries).  Was hard-wired to 16'd2048 = 8 rows before the
+    // -DFULL240 prototype needed to change it.
+    localparam [15:0] YOFF_BYTES = Y_OFFSET * 256;
     localparam int AUDIO_RATE  = 48000;
     localparam int AUDIO_BIT_WIDTH = 16;
 
@@ -399,9 +413,10 @@ module nes2hdmi_out #(
 
     // A 6-bit framebuffer index is enough for the 64-entry NES palette.  The
     // address is a byte offset inside the bank plus the latched bank base; the
-    // +8-line term skips the top overscan, exactly as upstream does.
+    // YOFF_BYTES term skips the top overscan, exactly as upstream does (8 rows
+    // = 2048 bytes in the default build, 0 in -DFULL240).
     logic [15:0] raddr_off;
-    assign raddr_off = (yy * 16'd256) + {8'd0, xx} + 16'd2048;
+    assign raddr_off = (yy * 16'd256) + {8'd0, xx} + YOFF_BYTES;
     assign raddr     = disp_base + {{(ADDR_W-16){1'b0}}, raddr_off};
 
     // port B: scan out at the pixel clock.  The published bank is only sampled at
