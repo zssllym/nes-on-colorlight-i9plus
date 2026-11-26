@@ -233,6 +233,11 @@ $ grep OLOGIC build/game.fasm               → RIOI3_X43Y33/Y35/Y39/Y41  ✅ �
 `active` 去闸 `rgb`，图会整体右移 ~2 像素。现在 `rgb` 由延迟两拍的 `active_d[1]` 闸门，
 多出来的两拍落在行消隐里（`hdmi.sv` 只在 `cx < 640` 时取 `rgb`），不影响画面。
 
+> **构图已改（`338f67c`）**：默认窗口是 **768×672**（`XSTART=256`、`XSTOP=1024`）、横纵都精确 3 倍、
+> 边框纯黑（`BORDER_RGB = 24'h000000`，原来是 `24'h303030`），上下 8+8 行 overscan 涂黑。
+> 本节里的 `XSTART=(1280-960)/2=160`、960 宽、4:3 是**旧构图**的历史记录；回退开关 `-DFILL960` /
+> `-DFULL224`，取舍见 [docs/scaling-survey.md](scaling-survey.md) 的「落地结果」。
+
 ### 4.4 帧缓存：为什么必须三缓冲（消除横向撕裂）
 
 **改动前是什么结构。** 视频通路只有**一块** 256×240×6 bit 帧缓存：PPU 在 `clk_nes` 域写、输出光栅在
@@ -286,12 +291,14 @@ $ grep OLOGIC build/game.fasm               → RIOI3_X43Y33/Y35/Y39/Y41  ✅ �
   永远安全：写侧在新的一块、读侧在旧的一块，三块里正好错开。
 - **菜单（OSD）**：OSD 模式下 NES 核被按在复位里，**没有源帧边界**，所以菜单渲染到"不在显示"的那
   一块，在 `osd_done` 时整帧发布（`flip_pend` 等读侧取走后再发），重绘过程中不会出现半张菜单。
-- **上电**：`published_once` 为 0 时强制输出边框色（`24'h303030`），避免扫描还没写过的 BRAM；像素域
-  没有复位，bank/valid 寄存器都用上电初值。
+- **上电**：`published_once` 为 0 时强制输出边框色（现在是 `24'h000000` 纯黑，`338f67c` 之前是
+  `24'h303030`），避免扫描还没写过的 BRAM；像素域没有复位，bank/valid 寄存器都用上电初值。
 
 **代价。** BRAM 648 Kb → **1458 Kb / 2700 Kb（54 %）**（`RAMB36E1 6/75 + RAMB18E1 69/150`），
 LUT 15507 → 15755；时序 `clk_pixel` 90.12 MHz（要求 75.00）、`clk_nes` 44.71（21.63）、
-`clk_sdram` 194.25（64.91）全 PASS（以上取自 `build/game.pnr.log`），`make DEFS=`（480p）构建同样通过。
+`clk_sdram` 194.25（64.91）全 PASS（以上是三缓冲落地那次构建的数字，取自 `build/game.pnr.log`；
+当前 release 构建是 LUT 15625 / `clk_pixel` 84.19 / `clk_nes` 47.96 / `clk_sdram` 164.53，
+见 AGENTS.md §3.4），`make DEFS=`（480p）构建同样通过。
 （模型当初估计会吃掉约 80 % 的 BRAM，实测 54 %。）
 
 **480p 的速率关系和 720p 相反。** 480p 的输出 59.524 Hz **慢于**源 59.719 Hz，所以"输出总比源快、
@@ -462,9 +469,8 @@ SDRAM 映射，SRAM 与 CHR-RAM 有 2 KB 别名 bug）**都已退役、不再例
 加载必失败等）以及当前卡带映射，都写在 [sd-card.md](sd-card.md)；输入侧的上拉和 ESP32-S3 host 模式
 VBUS 两个坑见 [input-bridge.md](input-bridge.md)。
 
-当前构建的资源与时序（720p 默认构建，取自 `build/game.pnr.log`）：`SLICE_LUTX` 15589/32600（47%）、
-`SLICE_FFX` 6717/65200（10%）、`RAMB36E1` 12/75、`RAMB18E1` 13/150、`OSERDESE2` 8/250、
-`PLLE2_ADV` 2/5；`clk_pixel` 90.12 MHz（要求 75.00）、`clk_nes` 44.71 MHz（要求 21.63）、
-`clk_sdram` 194.25 MHz（要求 64.91），全部 PASS（数字取自当前 release 构建的 `build/game.pnr.log`，
-为三缓冲落地之后的那次构建）。卡带已经不占 BRAM，BRAM 里只剩视频帧缓存、兜底 ROM
-和几个小 FIFO。
+当前构建的资源与时序（720p 默认构建 = 768×672 构图，commit `338f67c`，取自 `build/game.pnr.log`）：
+`SLICE_LUTX` 15625/32600（47%）、`SLICE_FFX` 6799/65200（10%）、`CARRY4` 694/8150（8%）、
+`RAMB36E1` 6/75、`RAMB18E1` 69/150、`OSERDESE2` 8/250、`PLLE2_ADV` 2/5；`clk_pixel` 84.19 MHz
+（要求 75.00）、`clk_nes` 47.96 MHz（要求 21.63）、`clk_sdram` 164.53 MHz（要求 64.91），全部 PASS。
+卡带已经不占 BRAM，BRAM 里只剩视频帧缓存、兜底 ROM 和几个小 FIFO。

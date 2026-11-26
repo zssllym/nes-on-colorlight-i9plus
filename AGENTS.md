@@ -61,7 +61,7 @@ openFPGALoader -c ch347f_jtag -b colorlight-i9+ build/game.bit
 | 项 | 实测值 |
 | --- | --- |
 | JTAG | `make detect` → `found 1 devices`，`idcode 0x362c093`，`xc7a50t`，irlength 6 |
-| 采集卡 | `/dev/video2`，1280x720，`./tools/cap.sh` → **12 种颜色**的 `NES SD LOADER` 菜单（首项 `1943_Z-1.NES 129K` 红色高亮，footer `UP/DOWN + ENTER`） |
+| 采集卡 | `/dev/video2`，1280x720，`./tools/cap.sh` → **10 种颜色**的 `NES SD LOADER` 菜单（首项 `1943_Z-1.NES 129K` 红色高亮，footer `UP/DOWN + ENTER`）。默认构图是 **768×672 画面居中、横纵都精确 3 倍、纯黑边框**（1280×720 里左右各 256 列、上下各 24 行是黑边），所以整帧色数就是菜单实际用到的 10 色 |
 | 串口桥 | `/dev/ttyUSB0`（FT232R）回 `ACK: STATUS tx=0x000 src=0x000 synth=0x000 hid=on frames=<n> hist=...` |
 | 设备节点 | CH347F = USB `1a86:55de`；ESP32-S3 控制台 = `0403:6001` → `/dev/ttyUSB0`；采集卡 = `/dev/video2` |
 | 菜单规模 | SD 卡 `/roms/NES` 下 **31** 个 `.nes`（枚举上限 64，菜单一屏 16 项、可滚动） |
@@ -217,6 +217,8 @@ cd /home/xu/project/fpga_hello && \
 | `-DOSD_DBG` | 菜单 footer 变成 **5 位十六进制**诊断（运行/菜单态是按键向量；失败后是 `{err_code, bytes, size_kb}`） |
 | `-DAUTO_LOAD` | 菜单出现 **3 s** 后自动确认第 0 项（`auto_ms > 16'd3000`），无输入跑通整条链路 |
 | `-DDBG_TRACE` | 配 `-DOSD_DBG` 用：footer 变 4 页轮播“示波器”（分支/耗时、file_sel/count/fat 状态、SD FSM、err_code+字节数） |
+| `-DFULL224` | 回退到旧的 224 行构图：跳过顶部 8 行、720/224 = 3.214× 分数垂直缩放（横条纹会回来） |
+| `-DFILL960` | 回退到旧的 960 宽窗口（x=160..1119，4:3 pillarbox，水平 3.75× 非整数） |
 
 **发布位流 = 只加 `-DRES_720P`（即默认 `make`），其余开关一个都不加。** 每次说“我烧的是哪版”时，把
 `make DEFS` 的内容写出来。（`-DOSD_FLAGS_DUMP` 曾经有过，已从 `boot_ctrl.v` 删除，别再用。）
@@ -243,16 +245,18 @@ make DEFS="-DRES_720P -DOSD_DBG"
 | `build/game.fasm` | 布线后的 fasm（`PULLTYPE` / `DRIVE.I_FIXED` 这类位流级事实在这里核对） |
 | `build/rom/` | `game.hex` + `rom_config.vh` + `rom_info.json` |
 
-**release 构建实测数字**（`build/game.pnr.log`，三缓冲落地后那次构建；与 `README.md` 的“资源与时序”一节一致）：
+**release 构建实测数字**（`build/game.pnr.log`，当前 release 构建 = 768×672 构图那次，commit `338f67c`；
+与 `README.md` 的“资源与时序”一节一致）：
 
 ```
-SLICE_LUTX  15755/32600  48%      SLICE_FFX  6796/65200  10%     CARRY4      704/8150
+SLICE_LUTX  15625/32600  47%      SLICE_FFX  6799/65200  10%     CARRY4      694/8150  (8%)
 RAMB36E1    6/75 (8%)               RAMB18E1   69/150 (46%)      OSERDESE2   8/250
-PLLE2_ADV   2/5 (40%)
-clk_sdram  194.25 MHz (要求 64.91)  clk_pixel 90.12 MHz (要求 75.00)  clk_nes 44.71 MHz (要求 21.63)
+PLLE2_ADV   2/5 (40%)               DSP48E1    11/120 (9%)
+clk_pixel   84.19 MHz (要求 75.00)  clk_nes    47.96 MHz (要求 21.63)  clk_sdram 164.53 MHz (要求 64.91)
 ```
 
-三个时钟全部 PASS。README 与 `docs/porting-notes.md` 里的数字已与此处一致（补丁落地后统一过）。
+三个时钟全部 PASS。README 里的数字已与此处一致（本轮统一过；`docs/porting-notes.md` 4.4 里的
+LUT 15755 / `clk_pixel` 90.12 MHz 是三缓冲落地那次构建的历史数字，留着作对比）。
 以你自己 `build/game.pnr.log` 的**最后一次** `Max frequency for clock …` 报告为准（日志里有多份，
 nextpnr 每轮迭代打一次，取最后出现的三条）。
 
@@ -299,16 +303,27 @@ make detect
 DEV=/dev/video2 SIZE=1280x720 ./tools/cap.sh
 ```
 
-输出形如 `captured 1280x720 -> /tmp/fpga_cap.png  distinct colours: 12`。
+输出形如 `captured 1280x720 -> /tmp/fpga_cap.png  distinct colours: 10`（菜单；纯黑/无信号是 1，脚本会标
+`(BLANK!)`）。
 
-**怎么判读“不同颜色数”**：
+**怎么判读“不同颜色数”**（`cap.sh` 打印的是**整帧** 1280×720 的 distinct colours）：
 
 - **≤2 → 一定黑**（脚本会标 `(BLANK!)`）。位流刚下载完的头几秒也必然是这个值，所以要抓 burst、取最后一帧。
-- **>10 → 基本可以确定有真画面**（菜单是 12 色；`tools/sweep-results.md` 里 29 个 `picture` 项绝大多数在
-  20–200 色）。
-- **5–10 色是灰区**：真实的 5 色画面出现过（sweep 的 entry 29/30 是测试 ROM，5 色），黑屏也可能是 3–4 色。
-  `tools/sweep_games.sh` 内部用的是 **≤4 判黑**，再结合“菜单 OCR 是否命中”区分 `black` / `error screen` /
-  `back-at-menu`，比自己拍脑袋看色数靠谱。
+- 整帧色数只用来回答“**有没有信号**”，**不再用来判有没有画面**。默认构图（768×672，横纵精确 3 倍，
+  纯黑边框，`BORDER_RGB = 24'h000000`）下边框与画面里的黑是同一个颜色，所以整帧色数 = 画面用到的颜色数；
+  菜单是 **10 色**，而真实的 2–3 色测试 ROM（sweep 的 entry 11/29/30）只有 **3 色**——和“黑屏”同数量级，
+  用色数区分不了。
+- 判“有没有画面”看的是**画面窗口内**的非黑像素数：窗口 `x ∈ [256, 1024)`、`y ∈ [24, 696)`（= 768×672，
+  左右各 256 列、上下各 24 行边框不算）。`tools/sweep_games.sh` 现在的规则是
+  **窗口内非黑像素 < 256（占 516096 像素的 0.05 %）⇒ `black`**，否则再靠“菜单 OCR 是否命中”区分
+  `error screen` / `back at menu` / `stuck loading`，都不命中就是 `picture`。
+  为什么是 256：真正空画面实测是 **0** 个非黑像素（entry 17，且 31 张抓图的边框区域全部恰好 0）；
+  最小的真实画面是 **621**（entry 29/30），256 还不到一个 8×8 图块放大 3 倍后的面积（24×24 = 576），
+  所以“画面里只要有一个图块的内容”就一定能过。判黑**不能**再用整帧色数：`≤4 色 ⇒ black` 在旧灰边框
+  （`24'h303030`）时代能用，只是碰巧因为灰边框自己也算 2 个颜色；边框改黑后那 3 个测试 ROM 只剩 3 色，
+  就被误判成 `black` 了（这就是 338f67c 之后第一轮 sweep 报 26/1/4 的原因）。
+- `tools/sweep-results.md` 的表里同时保留“整帧色数”和“窗口非黑像素数”两列：前者只作横向对比，
+  后者才是判定依据。
 
 ### 5.2 按键注入：`./tools/espkeys.sh`
 
@@ -342,7 +357,7 @@ Enter → 等 6 s → 抓帧 → 判 `picture` / `black` / `error screen` / `bac
 结果写进 **`tools/sweep-results.md`**（同时留 `/tmp/sweep.md` 和逐项截图在 `/tmp/sweep/`）。
 
 ```bash
-./tools/sweep_games.sh                 # 全量（31 项，2026-11-26 实测 12 min 49 s）
+./tools/sweep_games.sh                 # 全量（31 项，2026-11-26 实测 12 min 35 s）
 ./tools/sweep_games.sh --discover      # 只枚举菜单，不跑游戏（快速确认卡/菜单）
 ./tools/sweep_games.sh --from 4 --to 4 # 单项
 ./tools/sweep_games.sh --wait 8        # 启动慢的游戏加等待
@@ -353,7 +368,9 @@ Enter → 等 6 s → 抓帧 → 判 `picture` / `black` / `error screen` / `bac
 **只写 SRAM，不动 flash**，所以随时断电都能回到 flash 里那份。
 
 当前记录（详见 `tools/sweep-results.md`；该表按当次构建的位流 md5 记录，openXC7 流程不是逐位可复现的，md5 会随构建时间戳变化）：
-**31 项 → 29 出画面 / 1 错误页（entry 10，mapper 23 VRC2/4 未启用）/ 1 黑屏（entry 17，mapper 19 N163）**。
+**31 项 → 29 出画面 / 1 错误页（entry 10，mapper 23 VRC2/4 未启用）/ 1 黑屏（entry 17，mapper 19 N163）**，
+12 min 35 s，位流 md5 `f6683459bb6e842556a7a5ed6f829dda`。判 `black` 看的是窗口非黑像素数，表里同时列了
+每项的整帧色数和窗口非黑像素数；entry 11/29/30 分别是 3 色/1386、3 色/621、3 色/621，全是 `picture`。
 
 ### 5.4 LED 与串口日志（一眼定位到哪一层）
 
@@ -549,6 +566,23 @@ PLL 不锁，VCO 自由振荡，`clk_nes` ≈ **0.9 MHz**（LED 心跳 4–5 s �
 再核对 `rtl/video/nes2hdmi_out.sv` 的 bank 协议有没有被改坏（`-DTB_NBANKS=2` 能复现旧缺陷，
 可用来确认 bench 还有效）。
 
+### 7.10 视频构图：默认 768×672、横纵精确 3 倍、纯黑边框
+
+默认位流（`338f67c` 起）的画面是 **768×672 居中**放在 1280×720 里：源 256 列 × 3 = 768 列
+（`XSTART=256`、`XSTOP=1024`），224 条真实扫描线 × 3 = 672 行（第 0..7 与 232..239 源行的 overscan
+在扫描时被涂成边框色），**两个方向都是精确 3 倍**，没有分数相位；边框统一为
+`BORDER_RGB = 24'h000000`（原来是 `24'h303030` 深灰）。这样像素是方的（PAR 1:1），画面宽高比
+768/672 = **8:7**，正是 nesdev 推出的 NES 像素比；代价是左右各 256 列、上下各 24 行不显示内容。
+为什么这么选（而不是 4:3 的 960 宽、或垂直 3.214× 铺满）见 [docs/scaling-survey.md](docs/scaling-survey.md)
+的「落地结果」一节：整数 + 留边是所有同类项目（MiSTer/Nt mini）共同接受的取舍，分数缩放才是
+竖滚横条纹的来源。
+
+回退开关（只在需要对比旧行为时用，**发布位流不带**）：`-DFILL960` 回到 960 宽 / 4:3 / 水平 3.75×；
+`-DFULL224` 回到 224 行 / 垂直 3.214×。两者都不影响 bank 协议与菜单地址。
+
+⚠ 判“画面是不是黑的”时不要看整帧色数（黑边框和画面里的黑同色），要看画面窗口内的非黑像素数，
+规则见 §5.1。
+
 ---
 
 ## 8. 不可破坏的不变量
@@ -619,7 +653,7 @@ wire [7:0] nes_btn = { btns[7], btns[6], btns[5], btns[4], btns[3], btns[2],
    `-DOSD_DBG`/`-DDBG_TRACE` 看加载错误码。**采集卡证明信号没问题时，就别再改视频通路了**，
    去查 ROM/loader/输入。
 5. 任何改了 RTL 的构建**都要补跑 `./tools/sweep_games.sh`**，否则你无法知道有没有把某类卡带弄坏
-   （回归只看 verdict/色数，几十分钟；改 mapper/loader/时序时必须跑）。
+   （回归只看 verdict 和窗口非黑像素数，十几分钟；改 mapper/loader/时序时必须跑）。
 6. 收工前把板子恢复到“release 位流 + 菜单”状态：`make flash`（或至少 SRAM 载 release 位流），
    记下 `md5sum build/game.bit`，并在 `tools/sweep-results.md` / `docs/pending-rtl-patches.md` 里写清楚
    你烧的是哪一份。
@@ -695,11 +729,12 @@ wire [7:0] nes_btn = { btns[7], btns[6], btns[5], btns[4], btns[3], btns[2],
 
 **已实测/可核对**：
 
-- 工具版本、`make detect` → `idcode 0x362c093`、`cap.sh` → 12 色菜单、`espkeys.sh status`、
-  `uart_btn` 自检 7/7、`make env-info` 输出：本文写作时（2026-11-26）在本机实际执行。
-- 资源/时序（LUT 15755/32600、FF 6796、CARRY4 704、clk_nes 44.71 / clk_pixel 90.12 /
-  clk_sdram 194.25）：取自 `build/game.pnr.log`（release 构建，与 `docs/pending-rtl-patches.md` 最后一行一致）。
-- 31 项回归 29/1/1、12 min 49 s、位流 md5：`tools/sweep-results.md`。
+- 工具版本、`make detect` → `idcode 0x362c093`、`cap.sh` → **10 色**菜单（768×672 构图，纯黑边框）、
+  `espkeys.sh status`、`uart_btn` 自检 7/7、`make env-info` 输出：本文写作时（2026-11-26）在本机实际执行。
+- 资源/时序（LUT 15625/32600、FF 6799、CARRY4 694、RAMB36E1 6 / RAMB18E1 69、
+  clk_pixel 84.19 / clk_nes 47.96 / clk_sdram 164.53 MHz）：取自 `build/game.pnr.log`
+  （当前 release 构建，commit `338f67c`，位流 md5 `f6683459bb6e842556a7a5ed6f829dda`）。
+- 31 项回归 29/1/1、位流 md5：`tools/sweep-results.md`（窗口非黑像素判定，逐项数字都在表里）。
 - 各仿真 PASS 数字（49 checks / 66 checks / 407 checks / 3102 vs 3103 ms）：对应 `sim/*/README.md`。
 
 **未核实 / 需要你自己确认**：

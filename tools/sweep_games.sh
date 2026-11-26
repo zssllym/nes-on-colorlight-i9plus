@@ -13,6 +13,16 @@
 #   5. presses Enter, waits --wait seconds, captures the game screen,
 #   6. classifies it as picture / black / error screen / back-at-menu / loading.
 #
+# The black / not-black decision is measured inside the picture window only (see
+# the geometry constants in the Python helper below) and counts non-black pixels
+# there: `black` means the window is essentially empty (< 256 non-black pixels
+# of 768x672).  It deliberately does NOT use the distinct-colour count of the
+# whole 1280x720 frame: that mixes the border colour into the picture evidence,
+# and once the borders became pure black (24'h000000, commit 338f67c) a real
+# 2-3 colour test ROM landed on the `<= 4 colours => black` rule and was
+# misclassified.  The whole-frame colour count is still recorded in the table as
+# informational data.
+#
 # Results are written to /tmp/sweep.md and tools/sweep-results.md; the captures
 # go to $outdir (default /tmp/sweep), menu_NN.png + game_NN.png per entry.
 #
@@ -60,7 +70,8 @@ die() { printf '[sweep] error: %s\n' "$*" >&2; exit 1; }
 say() { printf '[sweep] %s\n' "$*" >&2; }
 
 usage() {
-    sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+    # print the header comment block (line 3 up to its closing separator)
+    sed -n '3,/^# -\{10,\}$/p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -90,7 +101,8 @@ OUTDIR="$(cd "$OUTDIR" && pwd)"
 # ---------------------------------------------------------------------------
 # Python helper, written into $OUTDIR at start-up so this tool stays one file.
 #   menuocr.py <png> <font>          OCR a capture -> JSON
-#   menuocr.py --colours <png>       distinct colour count only
+#   menuocr.py --colours <png>       distinct colour count only (whole frame)
+#   menuocr.py --nonblack <png>      non-black pixel count inside the picture window
 #   menuocr.py --merge <windows.jsonl> <out.tsv>   merge scanned menu windows
 # ---------------------------------------------------------------------------
 PY_HELPER="$OUTDIR/menuocr.py"
@@ -109,6 +121,7 @@ from PIL import Image
 #   XWIN     = SRC_W * output scale  (width of the picture window)
 #   Y_OFFSET = first source row shown   (0 = all 240 rows, 8 = the -DFULL224 map)
 #   SRC_H    = source rows that the vertical accumulator maps to FRAMEH lines
+#   Y_TOP/Y_BOT = first/last+1 output line that carries picture, not border
 # Current default build: 768x672 picture at exactly 3x in both axes, 256 px
 # black pillars either side and 24 black lines top/bottom.
 FBW = 256
@@ -117,6 +130,18 @@ XWIN = int(os.environ.get('MENU_XWIN', 768))
 Y_OFFSET = int(os.environ.get('MENU_Y_OFFSET', 0))
 FRAMEH = 720
 SRC_H = int(os.environ.get('MENU_SRC_H', 240))
+# Default build: source rows 0..7 and 232..239 are blanked at scanout
+# (BLANK_LO/BLANK_HI in the RTL), so picture lines are 8*3 .. 232*3 = 24..695.
+# With -DFULL224 (Y_OFFSET=8, SRC_H=224) the whole 720 lines are picture, so the
+# overrides below are what a sweep of that build should use.
+Y_TOP = int(os.environ.get('MENU_Y_TOP', 24))
+Y_BOT = int(os.environ.get('MENU_Y_BOT', 696))
+
+# A window pixel counts as "non-black" when its brightest channel is above this.
+# The border decodes as exactly (0,0,0) in every capture measured so far (0
+# non-black pixels across the pillars/letterbox of all 31 entries), so the margin
+# is only insurance against a capture path with a black-level offset.
+NONBLACK_MIN = 8
 
 
 def glyph_index(c):
@@ -199,10 +224,25 @@ def merge_windows(path, out_path):
     return len(merged)
 
 
+def window_nonblack(path):
+    """Non-black pixels inside the picture window (borders excluded).
+
+    Everything outside the window is border, so it can never contribute picture
+    evidence; everything inside is upscaled NES output.  A blank / hung cart
+    leaves this window empty, a real picture - even a 2-3 colour test ROM -
+    paints at least hundreds of pixels."""
+    a = np.array(Image.open(path).convert('RGB')).astype(int)
+    assert a.shape[:2] == (FRAMEH, 1280), a.shape
+    w = a[Y_TOP:Y_BOT, XSTART:XSTART + XWIN]
+    return int((w.max(axis=2) > NONBLACK_MIN).sum())
+
+
 if __name__ == '__main__':
     if sys.argv[1] == '--colours':
         im = Image.open(sys.argv[2]).convert('RGB')
         print(len(im.getcolors(1 << 22) or []))
+    elif sys.argv[1] == '--nonblack':
+        print(window_nonblack(sys.argv[2]))
     elif sys.argv[1] == '--merge':
         print(merge_windows(sys.argv[2], sys.argv[3]))
     else:
@@ -220,6 +260,7 @@ PYEOF
 
 ocr()         { python3 "$PY_HELPER" "$1" "$FONT" 2>/dev/null; }
 ocr_colours() { python3 "$PY_HELPER" --colours "$1" 2>/dev/null; }
+ocr_nonblack(){ python3 "$PY_HELPER" --nonblack "$1" 2>/dev/null; }
 jget()        { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
 
 cap() { # cap <png> [burst] -> 0 if a capture was written
@@ -301,7 +342,7 @@ sweep_one() {
     local idx="$1" want_name="$2" want_size="$3"
     local mpng; mpng=$(printf '%s/menu_%02d.png' "$OUTDIR" "$idx")
     local gpng; gpng=$(printf '%s/game_%02d.png' "$OUTDIR" "$idx")
-    local d got_name="" got_size="" colours verdict detail=""
+    local d got_name="" got_size="" colours nonblack verdict detail=""
 
     if [ "$NO_RESET" -eq 0 ]; then
         reset_board || { echo "program-failed"; return; }
@@ -322,15 +363,29 @@ sweep_one() {
     sleep "$GAME_WAIT"
     if ! cap "$gpng"; then echo "capture-failed"; return; fi
     colours=$(ocr_colours "$gpng")
+    nonblack=$(ocr_nonblack "$gpng")
     d=$(ocr "$gpng")
     local gtitle gfoot
     gtitle=$(printf '%s' "$d" | jget "d['title']" 2>/dev/null)
     gfoot=$(printf '%s' "$d" | jget "d['footer']" 2>/dev/null)
 
-    # A black NES frame is not 1 colour in a capture: the 4:3 pillarbox adds a
-    # grey, so the observed floor for "nothing on screen" is 3-4 colours
-    # (measured: a hung cart renders exactly black+pillarbox = 3).
-    if [ "${colours:-0}" -le 4 ]; then
+    # Verdict rules.  `black` is decided inside the 768x672 picture window only
+    # (x in [XSTART, XSTART+XWIN), y in [Y_TOP, Y_BOT)), never by the distinct
+    # colour count of the whole 1280x720 frame: the borders are part of the frame
+    # but are not picture, and with the pure black borders (24'h000000, 338f67c)
+    # a real 2-3 colour test ROM (entries 11/29/30) produced a 3-colour frame and
+    # was called black by the old "<= 4 colours => black" rule.
+    #
+    # Threshold: fewer than 256 non-black pixels in the 516096-pixel window
+    # (0.05 %).  Justification from measurements (all 31 captures of the
+    # 2026-11-26 run): a genuinely empty screen has 0 non-black pixels (entry 17,
+    # and the pillars/letterbox decode as exactly 0 in every capture), while the
+    # smallest real picture in the sweep is 621 (entries 29/30); 256 is also
+    # below half of one 8x8 NES tile at 3x (24x24 = 576 px), i.e. any screen with
+    # even one tile of content clears it.  Non-black = brightest channel > 8, see
+    # NONBLACK_MIN in the helper.  Everything else is classed from the OCR, so
+    # error screens / menu / loading behaviour is unchanged.
+    if [ "${nonblack:-0}" -lt 256 ]; then
         verdict="black"
     elif [ "$gtitle" = "$MENU_TITLE" ]; then
         case "$gfoot" in
@@ -343,8 +398,8 @@ sweep_one() {
     else
         verdict="picture"
     fi
-    printf '%d\t%s\t%s\t%s\t%s\t%s\n' \
-        "$idx" "$want_name" "${want_size:-?}" "$colours" "$verdict" "$detail"
+    printf '%d\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$idx" "$want_name" "${want_size:-?}" "$colours" "$nonblack" "$verdict" "$detail"
 }
 
 # ---------------------------------------------------------------------------
@@ -398,10 +453,10 @@ for line in open(raw):
     if not line:
         continue
     f = line.split("\t")
-    if len(f) < 5:
+    if len(f) < 6:
         continue
     rows.append(dict(idx=int(f[0]), name=f[1], size=f[2], colours=f[3],
-                     verdict=f[4], detail=(f[5] if len(f) > 5 else "")))
+                     nonblack=f[4], verdict=f[5], detail=(f[6] if len(f) > 6 else "")))
 
 kinds = {}
 for r in rows:
@@ -415,13 +470,17 @@ lines.append(f"- menu entries on the card: **{n}**")
 lines.append(f"- swept: {len(rows)} entries in {int(elapsed) // 60} min {int(elapsed) % 60} s")
 lines.append("- probe: SRAM-load (reset) -> menu -> Down x index -> Enter -> "
              "wait -> capture -> verdict")
+lines.append("- verdict rule: `black` = fewer than 256 non-black pixels in the "
+             "768x672 picture window (x 256..1023, y 24..695); otherwise the "
+             "menu OCR decides error screen / loading / back-at-menu / picture")
 lines.append("- verdicts: " + ", ".join(f"{k}: {v}" for k, v in sorted(kinds.items())))
 lines.append("")
-lines.append("| # | game (menu name) | size | distinct colours | verdict | notes |")
-lines.append("| --- | --- | --- | --- | --- | --- |")
+lines.append("| # | game (menu name) | size | distinct colours (whole frame) | "
+             "non-black px (picture window) | verdict | notes |")
+lines.append("| --- | --- | --- | --- | --- | --- | --- |")
 for r in rows:
     lines.append(f"| {r['idx']} | {r['name']} | {r['size']} | {r['colours']} | "
-                 f"{r['verdict']} | {r['detail'].strip()} |")
+                 f"{r['nonblack']} | {r['verdict']} | {r['detail'].strip()} |")
 text = "\n".join(lines) + "\n"
 open(out_tmp, "w").write(text)
 open(out_md, "w").write(text)
