@@ -49,7 +49,7 @@ SNES 手柄和 USB 手柄只有代码/仿真，见下面的状态表。
 | 验证项 | 结果 | 证据 |
 | --- | --- | --- |
 | 上板出图 | ✅ 采集卡可见完整 NES 画面（1280×720，4:3 pillarbox） | **真板实测**（采集卡抓帧） |
-| 时钟 | ✅ 2 个 PLL 全部锁定；`clk_pixel` 94.57 MHz（要求 75.00）· `clk_nes` 42.01（要求 21.63）· `clk_sdram` 162.44（要求 64.91），全部 PASS | nextpnr 报告 + 板子实际运行 |
+| 时钟 | ✅ 2 个 PLL 全部锁定；`clk_pixel` 90.12 MHz（要求 75.00）· `clk_nes` 44.71（要求 21.63）· `clk_sdram` 194.25（要求 64.91），全部 PASS | nextpnr 报告 + 板子实际运行 |
 | SD 卡 + 菜单 + 载入 | ✅ 枚举 `/roms/NES`、屏幕菜单（含每个 ROM 大小、可滚动）、iNES 解析、PRG/CHR 载入 SDRAM 卡带 | **真板实测**（31 个游戏全量回归，见 [tools/sweep-results.md](tools/sweep-results.md)） |
 | **USB 键盘输入** | ✅ **完整适配并实测**：方向键/WASD、Z/K→B、X/J→A、Enter→START、空格/右Shift→SELECT；长按持续生效；`tools/espkeys.sh` 可无人值守注入按键 | **真板实测** |
 | **SNES 手柄输入** | ⚠️ **代码与 testbench 完成，但未经实物验证**（本项目从未接上过 SNES 手柄；相关引脚上拉是为了"不接手柄时不产生幻影按键"才加的） | 仅仿真（`rtl/input/tb_pad_input.v` 通过） |
@@ -296,7 +296,7 @@ Pico TinyUSB 版），协议、接线、报文 dump、键盘映射、排错全�
           ▼                        ▼
    ┌───────────────────────────────────────────────┐
    │ nes2hdmi_out                                  │
-   │  256×240 帧缓存(BRAM, 跨时钟域) → 分数倍缩放   │
+   │  256×240 帧缓存×3(BRAM, 跨时钟域) → 分数倍缩放 │
    │  菜单显示时帧缓存写口由 osd_text 接管          │
    │  → 1280×720 → hdmi.sv(hdl-util) → TMDS 编码    │
    │  → serializer(OSERDESE2 10:1 DDR) → OBUFDS     │
@@ -350,14 +350,14 @@ vendored 文件里改过的地方全部带 `PORT PATCH` 注释，理由见
 ## 资源与时序
 
 ```
-SLICE_LUTX  15578/32600  47%     RAMB36E1 12/75 (16%)     OSERDESE2 8/250
-SLICE_FFX    6766/65200  10%     RAMB18E1 13/150 (8%)     PLLE2_ADV 2/5 (40%)
-CARRY4        700/8150    8%
-clk_pixel   94.57 MHz (要求 75.00) PASS      clk_nes  42.01 MHz (要求 21.63) PASS
-clk_sdram  162.44 MHz (要求 64.91) PASS
+SLICE_LUTX  15755/32600  48%      RAMB36E1  6/75  (8%)       RAMB18E1 69/150 (46%)
+SLICE_FFX    6796/65200  10%      CARRY4     704/8150 (8%)       OSERDESE2 8/250
+PLLE2_ADV    2/5 (40%)
+clk_pixel   90.12 MHz (要求 75.00) PASS    clk_nes 44.71 MHz (要求 21.63) PASS
+clk_sdram  194.25 MHz (要求 64.91) PASS
 ```
 
-卡带已经不占 BRAM：游戏在 SD 卡里，运行时载入 SDRAM 卡带（`rtl/sdram/cart_sdram_wide.v`，
+卡带不占 BRAM：游戏在 SD 卡里，运行时载入 SDRAM 卡带（`rtl/sdram/cart_sdram_wide.v`，
 512 KB PRG + 480 KB CHR + 16 KB RAM）。BRAM 里只剩视频帧缓存、兜底内置 ROM 和几个小 FIFO，
 所以 **卡带大小不再受 BRAM 限制**——BRAM 总量 2700 Kb 只是 BRAM 卡带时代（≤ ~192 KB）的硬上限。
 
@@ -376,6 +376,9 @@ clk_sdram  162.44 MHz (要求 64.91) PASS
 5. **没有 FDS / VRC6 / VRC7**：上游 `cart.sv` 里这些 mapper 的例化本来就是注释掉的。
 6. **帧率 60.6 Hz**（不是 60.00）：整数分频下 75.0 MHz 像素时钟是 74.25 的最接近可行值
    （74.25 = 5·M/N 从 25 MHz 取不到精确值）。480p 档是 59.5 Hz。
+   帧缓存是**三缓冲**的（每个源帧整块发布，读侧只在帧起点切换），所以源帧率与输出帧率差
+   0.067 Hz 不会变成画面撕裂；上游 NESTang 是单缓冲，没有这一条。原理与代价见
+   [docs/porting-notes.md](docs/porting-notes.md) 4.4。
 7. **A/B 键位**：SNES **A → NES A**、SNES **B 或 Y → NES B**（键盘侧对应 X/J → A、Z/K → B，
    刻意让左右手各管一个）。要改成别的映射改 `rtl/board/top.v` 的 `nes_btn` 一行。
 8. 上游 `ppu.v` 有个小 bug：关闭渲染时若 `PPUADDR` 停在调色板区，背景色会取错

@@ -243,14 +243,13 @@ make DEFS="-DRES_720P -DOSD_DBG"
 | `build/game.fasm` | 布线后的 fasm（`PULLTYPE` / `DRIVE.I_FIXED` 这类位流级事实在这里核对） |
 | `build/rom/` | `game.hex` + `rom_config.vh` + `rom_info.json` |
 
-**release 构建实测数字**（`build/game.pnr.log`，2026-11-26 10:13 那次构建；
-与 `docs/pending-rtl-patches.md` 表格最后一行、`README.md` 的“资源与时序”一节一致）：
+**release 构建实测数字**（`build/game.pnr.log`，三缓冲落地后那次构建；与 `README.md` 的“资源与时序”一节一致）：
 
 ```
-SLICE_LUTX  15578/32600  47%      SLICE_FFX  6766/65200  10%     CARRY4      700/8150
-RAMB36E1    12/75 (16%)           RAMB18E1   13/150 (8%)        OSERDESE2   8/250
-PLLE2_ADV   2/5 (40%)             BUFGCTRL   6/32               DSP48E1     11/120
-clk_sdram  162.44 MHz (要求 64.91)  clk_pixel 94.57 MHz (要求 75.00)  clk_nes 42.01 MHz (要求 21.63)
+SLICE_LUTX  15755/32600  48%      SLICE_FFX  6796/65200  10%     CARRY4      704/8150
+RAMB36E1    6/75 (8%)               RAMB18E1   69/150 (46%)      OSERDESE2   8/250
+PLLE2_ADV   2/5 (40%)
+clk_sdram  194.25 MHz (要求 64.91)  clk_pixel 90.12 MHz (要求 75.00)  clk_nes 44.71 MHz (要求 21.63)
 ```
 
 三个时钟全部 PASS。README 与 `docs/porting-notes.md` 里的数字已与此处一致（补丁落地后统一过）。
@@ -353,7 +352,7 @@ Enter → 等 6 s → 抓帧 → 判 `picture` / `black` / `error screen` / `bac
 前置条件：`build/game.bit` 是 release 位流、ESP32-S3 桥在应答、采集卡在 `/dev/video2`。
 **只写 SRAM，不动 flash**，所以随时断电都能回到 flash 里那份。
 
-当前记录（详见 `tools/sweep-results.md`，位流 md5 `6e454cd7216f6f85f5f70bba8b452ede`）：
+当前记录（详见 `tools/sweep-results.md`；该表按当次构建的位流 md5 记录，openXC7 流程不是逐位可复现的，md5 会随构建时间戳变化）：
 **31 项 → 29 出画面 / 1 错误页（entry 10，mapper 23 VRC2/4 未启用）/ 1 黑屏（entry 17，mapper 19 N163）**。
 
 ### 5.4 LED 与串口日志（一眼定位到哪一层）
@@ -385,6 +384,7 @@ ESP32-S3 日志：`stty -F /dev/ttyUSB0 115200 raw -echo; cat /dev/ttyUSB0`，�
 | `sim/osd` | **iverilog** | 菜单渲染（截图 PNG） | `bash sim/osd/run.sh` |
 | `sim/sdram` | **iverilog** | SDRAM 控制器 + 1 MB 卡带映射（**没有 Makefile**，用 README 里的 iverilog 行） | 见下 |
 | `sim/integration` | **iverilog** | SD → FAT32 → boot_ctrl → loader 端到端（3.1 s 看门狗 bug 就是这里抓到的） | `make -C sim/integration run` / `sweep` |
+| `sim/tear` + `sim/tearfix` | **iverilog** / **Verilator** | 帧缓存撕裂：`sim/tear` 是独立协议模型（单/双/三 bank 对比，一轮 ~4 min），`sim/tearfix` 是 DUT 级 bench（真实 `nes2hdmi_out` + 真实 HDMI 光栅，源帧号写进像素） | `make -C sim/tear` / `make -C sim/tearfix verify` |
 
 ### 6.1 期望输出
 
@@ -525,6 +525,30 @@ PLL 不锁，VCO 自由振荡，`clk_nes` ≈ **0.9 MHz**（LED 心跳 4–5 s �
   文件名只支持 **8.3 短名**（长名条目被跳过），`~` 没有字形（渲染成 `-`）。
 - 目录必须是 `/roms/NES`（按 `ROMS`→`NES` 两级匹配），枚举上限 **64** 个文件。
 
+### 7.9 ⚠ 画面出现横向撕裂带状条纹（帧缓存单缓冲）
+
+现象：一条横贯画面的接缝/色带，静止区域看不出来，**一有运动就出现**（典型描述是“人物移动时出现横带”），
+位置还会自己慢慢移动。这是视频通路只有一块 256×240 帧缓存造成的：PPU 在 `clk_nes`（源 60.539 Hz）写、
+输出光栅在 `clk_pixel`（60.606 Hz）读，两侧没有帧同步，相位每 **~14.9 s** 漂完一帧，所以几乎每个
+显示帧都含相邻两个源帧的内容。
+
+和“显示器/采集卡缩放器伪影、场景自己的直边”怎么区分：**旧设计的接缝会匀速平移**，速率是每 14.9 s
+扫过一个完整源帧，即约 **16 源行/秒**；场景自己的接缝（滚动背景、画面里的直边）和缩放器的固定横线
+不按这个速度走，噪声则逐帧乱跳。做法：`./tools/cap_burst.sh /tmp/burst 24 5` 抓 ~5 s 的时间序列
+（内部 `nix shell nixpkgs#ffmpeg`，第一次要联网/代理），再 `python3 tools/tear_check.py /tmp/burst`
+（需要 numpy + Pillow，退出码 0 = 没有连贯撕裂、1 = 有）判“接缝行是否逐帧连贯漂移”——连贯漂移 →
+帧缓存撕裂；不连贯/不动/随机 → 不是。注意采集卡若按源帧对齐逐帧比对，常常**看不出**这个缺陷，
+别拿它当否定证据。
+
+现状：`af3b5d9` 已改成三缓冲（`NBANKS=3`，整块发布 + 读侧只在 `cy == 0` 切换），原理、代价、
+“为什么双 bank 不行”都在 [docs/porting-notes.md](docs/porting-notes.md) 4.4。证据是 `sim/tearfix/`
+（真实 DUT + 真实 HDMI 光栅，源帧号写进每个像素）和 `sim/tear/`（独立协议模型）；
+硬件侧结论性前后对比用的是**菜单重绘**场景（单缓冲 4/114 帧出现「两行同时高亮」，三缓冲 0/105），
+见 `docs/images/tear-ab.png` —— 游戏画面上的撕裂幅度太小（约 1 像素/帧运动），逐行差分判不出来。回归入口
+`make -C sim/tearfix verify`。如果**三缓冲位流上**仍看到连贯漂移的接缝，先怀疑判定脚本/场景，
+再核对 `rtl/video/nes2hdmi_out.sv` 的 bank 协议有没有被改坏（`-DTB_NBANKS=2` 能复现旧缺陷，
+可用来确认 bench 还有效）。
+
 ---
 
 ## 8. 不可破坏的不变量
@@ -660,6 +684,9 @@ wire [7:0] nes_btn = { btns[7], btns[6], btns[5], btns[4], btns[3], btns[2],
 | [docs/pinout-i9plus.md](docs/pinout-i9plus.md) / [docs/pinout-xi050ab.md](docs/pinout-xi050ab.md) | 引脚表 |
 | [rtl/input/README.md](rtl/input/README.md) | SNES 协议、接线、`tb_pad_input` 自检 |
 | [sim/README.md](sim/README.md) / [sim/{full,sdcard,fat32,osd,sdram,integration}/README.md](sim/) | 各仿真的原理、用法、期望输出 |
+| [sim/tear/README.md](sim/tear/README.md) | 帧缓存协议模型：单/双/三 bank 对比、双 bank 为何撕裂（约 10.8 %）、守卫为何死锁、480p 的“输出比源慢”；`results.txt` 是原始输出 |
+| [sim/tearfix/Makefile](sim/tearfix/Makefile) | DUT 级撕裂 bench（没有 README，用法在文件头的注释里）：`make -C sim/tearfix verify` 跑 3 bank / 2 bank / 480p 速率三种期望 |
+| [tools/tear_check.py](tools/tear_check.py) / [tools/cap_burst.sh](tools/cap_burst.sh) | 硬件侧撕裂判定：抓时间序列 → 判接缝是否连贯漂移（§7.9）；依赖 numpy + Pillow |
 | [mcu/esp32s3_usb_bridge/CONSOLE.md](mcu/esp32s3_usb_bridge/CONSOLE.md) | `espkeys.sh` 背后的完整 UART 命令协议 |
 
 ---
@@ -670,8 +697,8 @@ wire [7:0] nes_btn = { btns[7], btns[6], btns[5], btns[4], btns[3], btns[2],
 
 - 工具版本、`make detect` → `idcode 0x362c093`、`cap.sh` → 12 色菜单、`espkeys.sh status`、
   `uart_btn` 自检 7/7、`make env-info` 输出：本文写作时（2026-11-26）在本机实际执行。
-- 资源/时序（LUT 15578/32600、FF 6766、CARRY4 700、OSERDESE2 8、clk_nes 42.01 / clk_pixel 94.57 /
-  clk_sdram 162.44）：取自 `build/game.pnr.log`（release 构建，与 `docs/pending-rtl-patches.md` 最后一行一致）。
+- 资源/时序（LUT 15755/32600、FF 6796、CARRY4 704、clk_nes 44.71 / clk_pixel 90.12 /
+  clk_sdram 194.25）：取自 `build/game.pnr.log`（release 构建，与 `docs/pending-rtl-patches.md` 最后一行一致）。
 - 31 项回归 29/1/1、12 min 49 s、位流 md5：`tools/sweep-results.md`。
 - 各仿真 PASS 数字（49 checks / 66 checks / 407 checks / 3102 vs 3103 ms）：对应 `sim/*/README.md`。
 
