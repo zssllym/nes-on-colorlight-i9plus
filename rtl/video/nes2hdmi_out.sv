@@ -92,13 +92,19 @@ module nes2hdmi_out #(
     // each pixel clock is produced from the 25 MHz reference.
     localparam int SRC_W       = 256;   // NES visible width
 `ifdef FULL240
-    // PROTOTYPE (off by default): scan out all 240 NES scanlines instead of
-    // 224, so 720 / 240 = exactly 3.0 and 480 / 240 = exactly 2.0.  The
-    // vertical repeat pattern becomes period-3 and uniform, at the cost of
-    // showing 8 rows of top and bottom overscan (which some games fill with
-    // junk).  Enable with: make DEFS="-DRES_720P -DFULL240"
+    // -DFULL240: scan out all 240 NES scanlines instead of 224, so
+    // 720 / 240 = exactly 3.0 and 480 / 240 = exactly 2.0.  The vertical repeat
+    // pattern becomes period-3 and uniform.  NES games do not maintain the 8
+    // overscan rows at the top and bottom of the raster (rows 0..7 and 232..239
+    // hold stale/glitched content during vertical scrolling), so those rows are
+    // blanked at scanout: 224 real rows x3 = 672 picture lines + 24 border lines
+    // top and bottom = 720.  The blanking is in the pixel data path only (see
+    // `rgb` below); addresses, the bank protocol and the OSD are untouched.
+    // Enable with: make DEFS="-DRES_720P -DFULL240"
     localparam int SRC_H       = 240;   // all NES scanlines: exact 3x to 720
     localparam int Y_OFFSET    = 0;     // no top-overscan crop
+    localparam [7:0] BLANK_LO  = 8'd8;  // source rows 0..7   = top overscan
+    localparam [7:0] BLANK_HI  = 8'd232;// source rows 232..239 = bottom overscan
 `else
     localparam int SRC_H       = 224;   // NES visible height
     localparam int Y_OFFSET    = 8;     // skip 8 lines of top overscan
@@ -406,6 +412,9 @@ module nes2hdmi_out #(
 
     logic [7:0]  xx;    // source pixel column
     logic [7:0]  yy;    // source pixel row
+`ifdef FULL240
+    logic [7:0]  rdata_row; // source row that produced `rdata` (see port B)
+`endif
     logic [10:0] xcnt;  // fractional x accumulator
     logic [10:0] ycnt;  // fractional y accumulator
     logic [9:0]  cy_r;
@@ -442,8 +451,15 @@ module nes2hdmi_out #(
         end
     end
 
-    always_ff @(posedge clk_pixel)
+    always_ff @(posedge clk_pixel) begin
         rdata <= mem[raddr];
+`ifdef FULL240
+        // The source row that produced `rdata`, registered on the same edge as
+        // the BRAM read, so the overscan blanking below stays aligned with the
+        // pixel data through the read + palette pipeline.
+        rdata_row <= yy;
+`endif
+    end
 
     always_ff @(posedge clk_pixel) begin
         logic        active_t;
@@ -534,12 +550,30 @@ module nes2hdmi_out #(
     always_ff @(posedge clk_pixel)
         active_d <= {active_d[0], active};
 
+    // The pillarbox / backdrop colour.  The -DFULL240 overscan blanking below
+    // reuses it, so the top and bottom bars match the side bars exactly.
+    localparam [23:0] BORDER_RGB = 24'h303030; // borders: dark grey
+
     logic [23:0] rgb;
     always_ff @(posedge clk_pixel) begin
         // Until the first frame has been published there is nothing valid in the
         // framebuffer, so show the border colour rather than undefined BRAM.
-        if (active_d[1] && pubv_s1) rgb <= NES_PALETTE[rdata];
-        else                        rgb <= 24'h303030; // borders: dark grey
+        if (active_d[1] && pubv_s1) begin
+`ifdef FULL240
+            // Blank the 8 top and 8 bottom overscan source rows at scanout: NES
+            // games do not maintain rows 0..7 / 232..239, and during vertical
+            // scrolling they show stale/glitched content.  This is the pixel
+            // data path only - raddr, the bank protocol and the writer are
+            // untouched - and the OSD menu is unaffected because it draws only at
+            // y = 16 (title) and y = 216..223 (footer), both inside 8..231.
+            if (rdata_row < BLANK_LO || rdata_row >= BLANK_HI) rgb <= BORDER_RGB;
+            else                                              rgb <= NES_PALETTE[rdata];
+`else
+            rgb <= NES_PALETTE[rdata];
+`endif
+        end else begin
+            rgb <= BORDER_RGB;
+        end
     end
 
 `ifdef SIMULATION
