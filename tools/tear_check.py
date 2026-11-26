@@ -66,20 +66,25 @@ import sys
 import numpy as np
 from PIL import Image
 
-SMOOTH = 4          # output rows per NES source row at 720p (3.2, rounded up)
+SMOOTH = 4          # output rows per NES source row at 720p (exactly 3 now,
+                    # 4 with the old 3.214x fractional vertical map)
 DUP_EPS = 0.01      # mean |diff| below which a frame is a duplicate (card not
                     # streaming yet / frozen) and is dropped from the statistics
 
 
 def picture_window(w, h, xstart, xstop):
-    """Default picture window: the 720p build pillarboxes x=160..1120.
+    """Default picture window: the 720p build pillarboxes x=256..1023.
 
-    The 256x224 NES raster is scaled into that 960-wide window; the pillarbox is
-    the dark grey border and is cropped so it cannot pollute the statistics.
+    The 256x240 NES raster is scaled into that 768-wide window at exactly 3x
+    (rtl/video/nes2hdmi_out.sv: XSTART=256, XWIN=768); the 256 px black pillar
+    border either side is cropped so it cannot pollute the statistics.  The
+    24-line black letterbox bars top and bottom are left in on purpose: they are
+    uniform, so their row-to-row difference is 0 and they can never win the seam
+    score.
     """
     if xstart is None or xstop is None:
-        if w >= 1000:                      # 1280x720: 960 of 1280 used, centred
-            return (w - 960) // 2, (w + 960) // 2
+        if w >= 1000:                      # 1280x720: 768 of 1280 used, centred
+            return (w - 768) // 2, (w + 768) // 2
         return 0, w                        # 640x480: full width
     return xstart, xstop
 

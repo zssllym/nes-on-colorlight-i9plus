@@ -27,11 +27,12 @@
 # written, so a power cycle always comes back to the flashed release build.
 #
 # How the OCR works: osd_text.v draws an 8x8 bitmap font (rtl/osd/font.hex) into
-# a 256x240 framebuffer and nes2hdmi_out.sv upscales it to 1280x720 with a
-# fractional ratio (960/256 horizontally; 720/224 vertically after skipping the
-# 8 top overscan rows).  The helper below inverts exactly that mapping, majority-
-# votes each framebuffer pixel and matches every 8x8 glyph cell against the font
-# ROM.  Consequently an 8x8 cell that is not a font glyph - i.e. a real game's
+# a 256x240 framebuffer and nes2hdmi_out.sv upscales it to 1280x720 with an
+# integer 3x ratio in both axes (256 -> 768 pixels wide, 240 -> 720 lines; the
+# top/bottom overscan rows are blanked, the menu only uses rows 16..23 and
+# 216..223).  The helper below inverts exactly that mapping, majority-votes each
+# framebuffer pixel and matches every 8x8 glyph cell against the font ROM.
+# Consequently an 8x8 cell that is not a font glyph - i.e. a real game's
 # graphics - decodes as '?', which is also how a game screen is told apart from
 # the menu; no OCR library and no guessing is involved.
 # -----------------------------------------------------------------------------
@@ -95,14 +96,27 @@ OUTDIR="$(cd "$OUTDIR" && pwd)"
 PY_HELPER="$OUTDIR/menuocr.py"
 cat > "$PY_HELPER" <<'PYEOF'
 import json
+import os
 import sys
 
 import numpy as np
 from PIL import Image
 
+# Geometry of the video window, which must match the localparams of the same
+# name in rtl/video/nes2hdmi_out.sv (RES_720P branch) - if the upscaler geometry
+# changes, change these too or the sampled boxes land on the borders:
+#   XSTART   = left edge of the picture window in the 1280-wide raster
+#   XWIN     = SRC_W * output scale  (width of the picture window)
+#   Y_OFFSET = first source row shown   (0 = all 240 rows, 8 = the -DFULL224 map)
+#   SRC_H    = source rows that the vertical accumulator maps to FRAMEH lines
+# Current default build: 768x672 picture at exactly 3x in both axes, 256 px
+# black pillars either side and 24 black lines top/bottom.
 FBW = 256
-XSTART, XWIN = 160, 960          # rtl/video/nes2hdmi_out.sv, RES_720P
-Y_OFFSET, FRAMEH, SRC_H = 8, 720, 224
+XSTART = int(os.environ.get('MENU_XSTART', 256))
+XWIN = int(os.environ.get('MENU_XWIN', 768))
+Y_OFFSET = int(os.environ.get('MENU_Y_OFFSET', 0))
+FRAMEH = 720
+SRC_H = int(os.environ.get('MENU_SRC_H', 240))
 
 
 def glyph_index(c):

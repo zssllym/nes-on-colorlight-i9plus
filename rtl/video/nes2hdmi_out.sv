@@ -21,9 +21,24 @@
 //
 // Structure kept from upstream: the NES raster is captured into a 256x240
 // 6-bit-per-pixel framebuffer (dual-clock BRAM: written at the NES clock, read at
-// the pixel clock) and read back with fractional scaling, so the video output is
-// completely decoupled from NES timing. 256x224 of the raster (skipping 8 lines
-// of top overscan) is scaled to 640x480 = integer-ish 2.5x/2.14x.
+// the pixel clock) and read back by an integer accumulator, so the video output
+// is completely decoupled from NES timing.
+//
+// Geometry of the 720p default build (this was reworked in 2026-11; see
+// docs/scaling-survey.md and the SRC_H / XSTART definitions below):
+//
+//     256 source columns -> 768 output pixels   (exactly 3.000x)
+//     240 source rows    -> 720 output lines    (exactly 3.000x), of which the
+//                           8+8 overscan rows are blanked, leaving 224 rows
+//                           x3 = 672 picture lines
+//
+// i.e. a 768x672 picture centred in the 1280x720 raster with black borders:
+// (1280-768)/2 = 256 px left/right, (720-672)/2 = 24 lines top/bottom.  Square
+// pixels (PAR 1:1), NES display aspect 768/672 = 8:7.  Both axes are integer, so
+// no interpolation is used anywhere (at exactly 3x it would only blur the
+// 3-pixel blocks).  Two way-back compile switches: -DFILL960 (the previous
+// 960-wide, horizontally non-integer 3.75x window) and -DFULL224 (the previous
+// 224-row, vertically non-integer 3.214x mapping with its crawling stripes).
 //
 // PORT PATCH (not upstream): the framebuffer is *multi-buffered* and published
 // once per frame, because a single buffer tears (see the long comment at the
@@ -91,27 +106,34 @@ module nes2hdmi_out #(
     // the mode upstream NESTang itself runs).  See rtl/board/clk_gen.v for how
     // each pixel clock is produced from the 25 MHz reference.
     localparam int SRC_W       = 256;   // NES visible width
-`ifdef FULL240
-    // -DFULL240: scan out all 240 NES scanlines instead of 224, so
-    // 720 / 240 = exactly 3.0 and 480 / 240 = exactly 2.0.  The vertical repeat
-    // pattern becomes period-3 and uniform.  NES games do not maintain the 8
-    // overscan rows at the top and bottom of the raster (rows 0..7 and 232..239
-    // hold stale/glitched content during vertical scrolling), so those rows are
-    // blanked at scanout: 224 real rows x3 = 672 picture lines + 24 border lines
-    // top and bottom = 720.  The blanking is in the pixel data path only (see
-    // `rgb` below); addresses, the bank protocol and the OSD are untouched.
-    // Enable with: make DEFS="-DRES_720P -DFULL240"
+    // ---- vertical mapping ---------------------------------------------------
+    // Default: scan out all 240 NES scanlines, so 720 / 240 = exactly 3.0 and the
+    // vertical repeat pattern is period-3 and uniform (this is the prototype that
+    // used to live behind -DFULL240; it fixed the crawling fine horizontal
+    // stripes the 224-row 3.214x mapping showed on vertical scroll, so it is now
+    // the default).  NES games do not maintain the 8 overscan rows at the top and
+    // bottom of the raster (rows 0..7 and 232..239 hold stale/glitched content
+    // during vertical scrolling), so those rows are blanked at scanout: 224 real
+    // rows x3 = 672 picture lines + 24 border lines top and bottom = 720.  The
+    // blanking is in the pixel data path only (see `rgb` below); addresses, the
+    // bank protocol and the OSD are untouched.
+    //
+    // -DFULL224 is the way back to the previous mapping: 224 rows after skipping
+    // 8 lines of top overscan, 720 / 224 = 3.214x, i.e. line heights alternating
+    // 3/4 and the crawling stripes back.  -DFULL240 is still accepted (it is now
+    // the default) so old command lines keep working.
+    `ifdef FULL224
+    localparam int SRC_H       = 224;   // NES visible height, 3.214x
+    localparam int Y_OFFSET    = 8;     // skip 8 lines of top overscan
+    `else
     localparam int SRC_H       = 240;   // all NES scanlines: exact 3x to 720
     localparam int Y_OFFSET    = 0;     // no top-overscan crop
     localparam [7:0] BLANK_LO  = 8'd8;  // source rows 0..7   = top overscan
     localparam [7:0] BLANK_HI  = 8'd232;// source rows 232..239 = bottom overscan
-`else
-    localparam int SRC_H       = 224;   // NES visible height
-    localparam int Y_OFFSET    = 8;     // skip 8 lines of top overscan
-`endif
+    `endif
     // Byte offset of the first visible source row inside a 256x240 bank (one
-    // bank row = 256 entries).  Was hard-wired to 16'd2048 = 8 rows before the
-    // -DFULL240 prototype needed to change it.
+    // bank row = 256 entries): 0 in the default 240-row mapping, 8 rows = 16'd2048
+    // with -DFULL224.
     localparam [15:0] YOFF_BYTES = Y_OFFSET * 256;
     localparam int AUDIO_RATE  = 48000;
     localparam int AUDIO_BIT_WIDTH = 16;
@@ -119,9 +141,25 @@ module nes2hdmi_out #(
 `ifdef RES_720P
     localparam int FRAMEWIDTH  = 1280;
     localparam int FRAMEHEIGHT = 720;
+    // Horizontal window.  Default: 768 px wide = 256 * 3, exactly 3.000x, so
+    // there is no fractional horizontal phase to interpolate.  Centred, so
+    // (1280-768)/2 = 256 px of border on each side.  Combined with 224 rows x3 =
+    // 672 picture lines this gives square pixels (PAR 1:1) and the NES's real
+    // display aspect 768/672 = 8:7 (nesdev: 256 visible columns of the 280-dot
+    // line drawn at 4:3 => 240/280 * 4/3 = 8/7).  Both axes are integer, so no
+    // interpolation is added on either axis.
+    //
+    // -DFILL960 is the way back to the previous geometry: 960 px wide =
+    // 256 * 3.75, 4:3 pillarboxed but horizontally NON-integer (column width
+    // cycles 4,4,4,3 - a known horizontal shimmer source).
+    `ifdef FILL960
     localparam int XSTART      = 160;    // 960 of 1280 used, 4:3 pillarboxed
     localparam int XSTOP       = 1120;
-    localparam int XWIN        = XSTOP - XSTART;   // 960 target columns
+    `else
+    localparam int XSTART      = 256;    // 768 of 1280 used, 8:7, exact 3x
+    localparam int XSTOP       = 1024;
+    `endif
+    localparam int XWIN        = XSTOP - XSTART;   // 768 columns (960 with -DFILL960)
     localparam int VIDEOID     = 4;
     localparam int CLKFRQ_KHZ  = 74375;
 `else
@@ -412,7 +450,7 @@ module nes2hdmi_out #(
 
     logic [7:0]  xx;    // source pixel column
     logic [7:0]  yy;    // source pixel row
-`ifdef FULL240
+`ifndef FULL224
     logic [7:0]  rdata_row; // source row that produced `rdata` (see port B)
 `endif
     logic [10:0] xcnt;  // fractional x accumulator
@@ -422,8 +460,9 @@ module nes2hdmi_out #(
 
     // A 6-bit framebuffer index is enough for the 64-entry NES palette.  The
     // address is a byte offset inside the bank plus the latched bank base; the
-    // YOFF_BYTES term skips the top overscan, exactly as upstream does (8 rows
-    // = 2048 bytes in the default build, 0 in -DFULL240).
+    // YOFF_BYTES term points at the first visible source row: 0 in the default
+    // 240-row mapping (which blanks its overscan rows at scanout instead), 8 rows
+    // = 2048 bytes with -DFULL224.
     logic [15:0] raddr_off;
     assign raddr_off = (yy * 16'd256) + {8'd0, xx} + YOFF_BYTES;
     assign raddr     = disp_base + {{(ADDR_W-16){1'b0}}, raddr_off};
@@ -453,7 +492,7 @@ module nes2hdmi_out #(
 
     always_ff @(posedge clk_pixel) begin
         rdata <= mem[raddr];
-`ifdef FULL240
+`ifndef FULL224
         // The source row that produced `rdata`, registered on the same edge as
         // the BRAM read, so the overscan blanking below stays aligned with the
         // pixel data through the read + palette pipeline.
@@ -550,16 +589,20 @@ module nes2hdmi_out #(
     always_ff @(posedge clk_pixel)
         active_d <= {active_d[0], active};
 
-    // The pillarbox / backdrop colour.  The -DFULL240 overscan blanking below
-    // reuses it, so the top and bottom bars match the side bars exactly.
-    localparam [23:0] BORDER_RGB = 24'h303030; // borders: dark grey
+    // The pillarbox / backdrop colour, used for all four bars: the left/right
+    // pillar borders and the top/bottom letterbox borders produced by the
+    // overscan blanking below, so the picture is framed by one uniform colour.
+    // Pure black on purpose (it was 24'h303030 dark grey before 2026-11): a black
+    // frame is what a CRT's overscan looks like and it stops the borders reading
+    // as part of the picture.
+    localparam [23:0] BORDER_RGB = 24'h000000; // borders: pure black
 
     logic [23:0] rgb;
     always_ff @(posedge clk_pixel) begin
         // Until the first frame has been published there is nothing valid in the
         // framebuffer, so show the border colour rather than undefined BRAM.
         if (active_d[1] && pubv_s1) begin
-`ifdef FULL240
+`ifndef FULL224
             // Blank the 8 top and 8 bottom overscan source rows at scanout: NES
             // games do not maintain rows 0..7 / 232..239, and during vertical
             // scrolling they show stale/glitched content.  This is the pixel
