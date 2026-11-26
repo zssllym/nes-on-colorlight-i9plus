@@ -90,9 +90,11 @@ module top #(
     // =========================================================================
     // Clocks
     // =========================================================================
-    wire clk_nes;    // 21.4939 MHz
-    wire clk_pixel;  // 25.1786 MHz
-    wire clk5x;      // 125.89 MHz
+    // 720p build (-DRES_720P, default): 75.000 / 375.000 / 21.634615 MHz
+    // 480p build (make DEFS=):          25.000 / 125.000 / 21.341463 MHz
+    wire clk_nes;    // 21.634615 MHz (720p) / 21.341463 MHz (480p)
+    wire clk_pixel;  // 75.000 MHz (720p) / 25.000 MHz (480p)
+    wire clk5x;      // 375.000 MHz (720p) / 125.000 MHz (480p)
     wire pll_locked;
     wire clk25_bufg;
 
@@ -264,6 +266,7 @@ module top #(
     wire [15:0] osd_addr;
     wire [5:0]  osd_pixel;
     wire        osd_we;
+    wire        osd_done;
 
     osd_text u_osd (
         .clk          (clk_nes),
@@ -285,7 +288,10 @@ module top #(
         .fb_pixel     (osd_pixel),
         .fb_we        (osd_we),
         .busy         (osd_busy),
-        .done         ()
+        // `done` pulses when a whole menu frame has been written into the
+        // framebuffer; the video path publishes the bank on it (double buffered
+        // menu, see rtl/video/nes2hdmi_out.sv).
+        .done         (osd_done)
     );
 
     // ---- boot sequencer ----------------------------------------------------
@@ -625,6 +631,8 @@ module top #(
         .osd_addr   (osd_addr),
         .osd_pixel  (osd_pixel),
         .osd_we     (osd_we),
+        .osd_done   (osd_done),
+        .osd_busy   (osd_busy),
         .tmds_clk_p (tmds_clk_p),
         .tmds_clk_n (tmds_clk_n),
         .tmds_d_p   (tmds_d_p),

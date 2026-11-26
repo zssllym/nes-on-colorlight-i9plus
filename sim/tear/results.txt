@@ -1,0 +1,143 @@
+
+=== tb_tear: modeled ping-pong framebuffer bank scheme ===
+
+-- A. real 720p: out 60.606061 Hz, src 60.539098 Hz (out is 0.111% faster) --
+  A1  2-bank, unconditional flip (as proposed)
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=0 nbank=2
+      frames=905 checked=904 | A1(viol frames)=901 A2(torn frames)=98 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/903
+      tear: 27468 corrupted line-reads, source rows 53..222, worst 256/256 cols, first at 33000.0 us
+      STEADY-STATE RESULT: FAIL
+
+  A2  2-bank, described guard
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=1 nbank=2
+      frames=905 checked=904 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=2 | dropped_src=902 guard=902/903
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+  A3  3-bank, rotate to free bank
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=2 nbank=3
+      frames=905 checked=904 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/903
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+  A0  BASELINE single framebuffer (today's design, for comparison)
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=-1 nbank=1
+      frames=905 checked=904 | A1(viol frames)=904 A2(torn frames)=904 A3=829 A4(before first publish)=0 | dropped_src=0 guard=0/903
+      tear: 623061 corrupted line-reads, source rows 8..222, worst 256/256 cols, first at 0.0 us
+      STEADY-STATE RESULT: FAIL
+
+  A4  3-bank, LANDED protocol (rotate only when reader has taken)
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=3 nbank=3
+      frames=905 checked=904 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/903
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+-- B. real 480p: out 59.523810 Hz, src 59.718785 Hz (out is 0.326% SLOWER) --
+  B1  2-bank, unconditional flip
+      Ts=16745.2 us (59.7188 Hz)  To=16800.0 us (59.5238 Hz)  policy=0 nbank=2
+      frames=307 checked=306 | A1(viol frames)=305 A2(torn frames)=33 A3=0 A4(before first publish)=1 | dropped_src=1 guard=0/307
+      tear: 6246 corrupted line-reads, source rows 51..212, worst 256/256 cols, first at 4586400.0 us
+      STEADY-STATE RESULT: FAIL
+
+  B2  2-bank, described guard
+      Ts=16745.2 us (59.7188 Hz)  To=16800.0 us (59.5238 Hz)  policy=1 nbank=2
+      frames=307 checked=306 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=1 | dropped_src=306 guard=306/307
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+  B3  3-bank, rotate to free bank
+      Ts=16745.2 us (59.7188 Hz)  To=16800.0 us (59.5238 Hz)  policy=2 nbank=3
+      frames=307 checked=306 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=1 | dropped_src=1 guard=0/307
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+  B4  3-bank, LANDED protocol, real 480p (output SLOWER)
+      Ts=16745.2 us (59.7188 Hz)  To=16800.0 us (59.5238 Hz)  policy=3 nbank=3
+      frames=307 checked=306 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=1 | dropped_src=1 guard=1/307
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+-- C. hypothetical 1080p60: out 60.000000 Hz, src 60.539098 Hz (out 0.89% slower) --
+  C1  2-bank, unconditional flip
+      Ts=16518.3 us (60.5391 Hz)  To=16666.7 us (60.0000 Hz)  policy=0 nbank=2
+      frames=113 checked=112 | A1(viol frames)=111 A2(torn frames)=14 A3=0 A4(before first publish)=1 | dropped_src=1 guard=0/113
+      tear: 5944 corrupted line-reads, source rows 52..222, worst 256/256 cols, first at 1633333.3 us
+      STEADY-STATE RESULT: FAIL
+
+  C2  3-bank, rotate to free bank
+      Ts=16518.3 us (60.5391 Hz)  To=16666.7 us (60.0000 Hz)  policy=2 nbank=3
+      frames=113 checked=112 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=1 | dropped_src=1 guard=0/113
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+  C5  3-bank, LANDED protocol, output much SLOWER than source
+      Ts=16518.3 us (60.5391 Hz)  To=16666.7 us (60.0000 Hz)  policy=3 nbank=3
+      frames=113 checked=112 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=1 | dropped_src=1 guard=1/113
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+-- C3/C4 gross-lap stress: 720p raster at a 37.5 MHz pixel clock = 30.303 Hz output --
+  C3  2-bank, output at ~30 Hz (writer 2x reader)
+      Ts=16518.3 us (60.5391 Hz)  To=33000.0 us (30.3030 Hz)  policy=0 nbank=2
+      frames=8 checked=7 | A1(viol frames)=6 A2(torn frames)=6 A3=0 A4(before first publish)=1 | dropped_src=6 guard=0/13
+      tear: 4176 corrupted line-reads, source rows 13..222, worst 256/256 cols, first at 33000.0 us
+      STEADY-STATE RESULT: FAIL
+
+  C4  3-bank, output at ~30 Hz (writer 2x reader)
+      Ts=16518.3 us (60.5391 Hz)  To=33000.0 us (30.3030 Hz)  policy=2 nbank=3
+      frames=8 checked=7 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=1 | dropped_src=6 guard=0/13
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+-- D. pathological phasings (720p rates) --
+  D1  2-bank, src boundary 1 pixel clock after output frame start
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=0 nbank=2
+      frames=200 checked=199 | A1(viol frames)=196 A2(torn frames)=98 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/198
+      tear: 27467 corrupted line-reads, source rows 53..222, worst 256/256 cols, first at 33000.0 us
+      STEADY-STATE RESULT: FAIL
+
+  D2  2-bank, src boundary exactly on output frame start
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=0 nbank=2
+      frames=200 checked=199 | A1(viol frames)=196 A2(torn frames)=98 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/198
+      tear: 27468 corrupted line-reads, source rows 53..222, worst 256/256 cols, first at 33000.0 us
+      STEADY-STATE RESULT: FAIL
+
+  D3  3-bank, src boundary 1 pixel clock after output frame start
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=2 nbank=3
+      frames=200 checked=199 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/198
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+  D4  3-bank, src boundary exactly on output frame start
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=2 nbank=3
+      frames=200 checked=199 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/198
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+-- E. reset: the first output frames latch a bank before any publish --
+  E1  2-bank, first 4 output frames only
+      Ts=16518.3 us (60.5391 Hz)  To=16500.0 us (60.6061 Hz)  policy=0 nbank=2
+      frames=4 checked=3 | A1(viol frames)=0 A2(torn frames)=0 A3=0 A4(before first publish)=2 | dropped_src=0 guard=0/2
+      STEADY-STATE RESULT: PASS (A4 needs a valid gate, see README)
+
+-- F. phase sweep, 720p 2-bank unconditional: 16 phases x 120 frames --
+     phase(ns)   torn frames/120   A1 viol frames
+           0.0           98               116
+     1031250.0           42               116
+     2062500.0            0               116
+     3093750.0            0               116
+     4125000.0            0               116
+     5156250.0            0               116
+     6187500.0            0               116
+     7218750.0            0               116
+     8249999.9            0               116
+     9281249.9            0               116
+     10312499.9            0               116
+     11343749.9            0               116
+     12374999.9            0               116
+     13406249.9            0               116
+     14437499.9            3               115
+     15468749.9           60               115
+
+-- G. phase sweep, 720p 3-bank: 8 phases x 120 frames --
+     phase(ns)   torn frames/120   A1 viol frames
+           0.0            0                 0
+     2062500.0            0                 0
+     4125000.0            0                 0
+     6187500.0            0                 0
+     8249999.9            0                 0
+     10312499.9            0                 0
+     12374999.9            0                 0
+     14437499.9            0                 0
+
+=== done ===
+tb_tear.v:391: $finish called at 0 (1ps)

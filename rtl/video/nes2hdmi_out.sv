@@ -4,14 +4,15 @@
 // Port of upstream `src/nes2hdmi.sv`, which targets 1280x720p60 on Gowin boards
 // at a 74.25 MHz pixel clock (742.5 Mbit/s TMDS). Two things change here:
 //
-//  1. 640x480p60 instead of 720p. On this board the pixel clock has to be an
-//     exact divide of the same MMCM VCO as the 5x serialiser clock, so only
-//     pixel clocks of the form 5*25MHz*M/N are reachable from the 25 MHz
-//     reference; 25.1786 MHz is the closest to 25.175 MHz (see clk_gen.v for the
-//     arithmetic). That is 251.8 Mbit/s TMDS - three times slower than the
-//     upstream design runs on iCE40/ECP5, so the open-source flow has plenty of
-//     margin, and the TMDS serialiser is a hardware OSERDESE2 rather than a
-//     soft shift register.
+//  1. 640x480p60 instead of 720p.  On this board the pixel clock is an integer
+//     divide of the same PLL VCO as the 5x serialiser clock, so only pixel
+//     clocks of the form 25 MHz * M/(N*2) are reachable from the 25 MHz
+//     reference: the 480p build runs the pixel clock at exactly 25.000 MHz
+//     (59.524 Hz vertical) and the 720p build at 75.000 MHz (60.606 Hz), see
+//     clk_gen.v.  250 Mbit/s TMDS is three times slower than the upstream
+//     design runs on iCE40/ECP5, so the open-source flow has plenty of margin,
+//     and the TMDS serialiser is a hardware OSERDESE2, not a soft shift
+//     register.
 //
 //  2. `ELVDS_OBUF` (Gowin) becomes `OBUFDS` (Xilinx). Pins, from the vendor's
 //     own top.xdc: HDMI clk W1/Y1, D0 AA1/AB1, D1 W2/Y2, D2 AB3/AB2 - all in
@@ -24,11 +25,21 @@
 // completely decoupled from NES timing. 256x224 of the raster (skipping 8 lines
 // of top overscan) is scaled to 640x480 = integer-ish 2.5x/2.14x.
 //
+// PORT PATCH (not upstream): the framebuffer is *multi-buffered* and published
+// once per frame, because a single buffer tears (see the long comment at the
+// framebuffer further down). Upstream NESTang has the identical single-buffer
+// architecture, so there is no upstream fix to import for this.
+//
 // Audio: the APU 16-bit sample is forwarded as HDMI L-PCM at 48 kHz.
 // -----------------------------------------------------------------------------
 `timescale 1ns / 1ps
 
-module nes2hdmi_out (
+module nes2hdmi_out #(
+    // Number of 256x240 framebuffer banks. 3 is the minimum that lets the PPU
+    // keep writing at full speed while the reader scans a complete frame out;
+    // 2 is only used by the test bench to demonstrate the tear it causes.
+    parameter integer NBANKS = 3
+) (
     // ---- NES video domain ----
     input  logic        clk_nes,
     input  logic        resetn,
@@ -48,6 +59,8 @@ module nes2hdmi_out (
     input  logic [15:0] osd_addr,    // y*256 + x
     input  logic [5:0]  osd_pixel,   // NES palette index
     input  logic        osd_we,
+    input  logic        osd_done,    // 1-clock pulse: whole OSD frame written
+    input  logic        osd_busy,    // 1 while the OSD is drawing
 
     // ---- HDMI (differential, driven with OBUFDS) ----
     output logic        tmds_clk_p,
@@ -70,7 +83,7 @@ module nes2hdmi_out (
     // ---- output raster ------------------------------------------------------
     // Two CEA-861 modes are built from the same code:
     //
-    //   default      640x480p60   video id code 1, pixel clock 25.1786 MHz
+    //   default      640x480p60   video id code 1, pixel clock 25.000 MHz
     //   -DRES_720P  1280x720p60   video id code 4, pixel clock 74.375 MHz
     //
     // 480p is 3x cheaper on the TMDS bit rate but a fair number of PC monitors
@@ -122,45 +135,250 @@ module nes2hdmi_out (
     localparam int XSTART_PRE = (XSTART == 0) ? 0 : XSTART - 1;
 
     // =========================================================================
-    // Framebuffer: 256x240 x 6 bits, written on clk_nes, read on clk_pixel
+    // Framebuffer: NBANKS x 256x240 x 6 bits, written on clk_nes, read on
+    // clk_pixel
+    //
+    // Why more than one bank
+    // ----------------------
+    // The NES core renders at ~60.54 Hz (clk_nes/4 = 5.409 MHz dot clock, 89342
+    // dots per frame) while the HDMI raster runs at 75.000 MHz / (1650 * 750) =
+    // 60.606 Hz.  With a single bank the PPU write pointer drifts through the
+    // output frame, so nearly every displayed frame holds the top of one source
+    // frame and the bottom of the next: the horizontal tear line that is obvious
+    // on a monitor as soon as something moves.  Publishing whole frames fixes it:
+    // the writer fills one bank, publishes it at the NES frame boundary, and the
+    // reader latches the published bank once per output frame, so every frame it
+    // scans out is one complete source frame.  The only artefact left is that one
+    // source frame is repeated every drift cycle (~0.1 % of frames), which is
+    // what emulators do and is invisible as a seam.
+    //
+    // Why not ping-pong (2 banks)
+    // ---------------------------
+    // The PPU cannot pause, so the instant it finishes a frame it must start
+    // writing the next one somewhere.  With 2 banks the only other bank is the
+    // one the reader may still be scanning out, and the reader only switches at
+    // its own frame start (cy == 0), which is not phase-locked to the NES frame.
+    // The writer starts at source row 0 while the reader is somewhere in rows
+    // 8..231 and is faster in rows/ms, so it catches up and overtakes the reader
+    // around source row 136 for a large part of the drift cycle: the tear
+    // returns as a fixed row that blinks on and off.  With 3 banks one bank is
+    // always free, so the writer never has to touch the displayed bank.  Both
+    // cases are checked by sim/tearfix/tb_nes2hdmi_fb.v (-DTB_NBANKS=2 fails,
+    // default 3 passes).
+    //
+    // Bank protocol
+    // -------------
+    //   writer (clk_nes)    fills wr_bank.  At a NES frame boundary it publishes
+    //                       wr_bank (one-hot pub_oh) and rotates wr_bank to the
+    //                       next bank.  If the reader has not taken the previous
+    //                       publication yet (taken == 0) the rotation is skipped
+    //                       and the source frame is dropped instead.
+    //   reader (clk_pixel)  latches pub_oh at cy == 0 and reads only that bank
+    //                       for the whole output frame, so it can never see a
+    //                       bank that is being overwritten.
+    //   handshake           the reader toggles rd_tgl at each cy == 0.  The writer
+    //                       synchronises it into clk_nes; taken == 1 means "the
+    //                       reader latched something published after my last
+    //                       frame".  That is exactly the condition under which
+    //                       the bank we rotate into is guaranteed free: if no
+    //                       latch happened since the last publication, the reader
+    //                       is still on the bank before it, i.e. the one we would
+    //                       rotate into.
+    //
+    // pub_oh is a one-hot value that changes at most once per frame (~16.6 ms),
+    // so a 2-FF synchroniser is (more than) enough.  The only illegal thing a
+    // metastable sample can produce is a non-one-hot value; the reader treats
+    // anything that is not exactly one-hot as "no new publication" and keeps its
+    // current bank (see pub_oh_ok below).  Holding one publication back is
+    // always safe: the writer is then at bank (newest+1) while the reader is on
+    // (newest-1), and with three banks those differ.
+    //
+    // NES frame boundary
+    // ------------------
+    // ppu.v's ClockGen counts scanline 0..260, then loads 9'h1FF (= -1) for the
+    // pre-render line and wraps to 0:
+    //
+    //     ... 259, 260, 511, 0, 1, ...
+    //
+    // so "r_scanline == 511 && scanline == 0" is true for exactly one clk_nes
+    // cycle per frame, on the first cycle of scanline 0.  scanline and
+    // r_scanline are both registers in this clock domain (the PPU is clocked by
+    // clk_nes), so the comparison cannot glitch; and since scanline sits at 511
+    // for a whole line and then at 0 for a whole line this edge cannot be hit
+    // twice.  The first pixel of the new frame is already stored into the new
+    // bank (wr_bank_now below), so not a single pixel of the old frame leaks
+    // into the freshly published one.
     // =========================================================================
-    localparam int MEM_DEPTH = 256 * 240;
-    localparam int MEM_ABITS = 16;      // log2(61440) rounded up
+    localparam int MEM_DEPTH = 256 * 240;   // 61440 entries per bank
+    localparam int ADDR_W    = 18;          // NBANKS * 61440 <= 184320
+    // 61440 = 0xF000 = 15 << 12, so a bank base is {bank*15, 12'b0} and no real
+    // multiplier is needed anywhere in the address path.
+    localparam [1:0] BANK_LAST = NBANKS - 1;   // index of the last bank
 
-    logic [5:0]  mem [0:MEM_DEPTH-1];
-    logic [15:0] waddr;
+    logic [5:0]  mem [0:NBANKS*MEM_DEPTH-1];
+    logic [ADDR_W-1:0] waddr;
     logic [5:0]  wdata;
     logic        we;
-    logic [15:0] raddr;
+    logic [ADDR_W-1:0] raddr;
     logic [5:0]  rdata;
 
-    // port A: capture the PPU raster
+    // bank index -> base address of that bank in `mem`
+    function automatic logic [ADDR_W-1:0] bank_base(input logic [1:0] b);
+        logic [4:0] hi;
+        begin
+            case (b)
+                2'd0:    hi = 5'd0;
+                2'd1:    hi = 5'd15;
+                default: hi = 5'd30;            // 2 * 15
+            endcase
+            bank_base = {{(ADDR_W-17){1'b0}}, hi, 12'b0};
+        end
+    endfunction
+
+    function automatic logic [1:0] bank_next(input logic [1:0] b);
+        bank_next = (b == BANK_LAST) ? 2'd0 : b + 2'd1;
+    endfunction
+
+    function automatic logic [2:0] bank_onehot(input logic [1:0] b);
+        bank_onehot = 3'b001 << b;
+    endfunction
+
+    // ---- writer / publisher state (clk_nes) --------------------------------
+    // All state below uses power-up initial values, not `resetn`: `resetn` is
+    // asynchronous to the pixel domain (it is generated in clk_nes) and the BRAM
+    // itself is not reset either, so a synchronous reset here would only add a
+    // CDC problem.  The FPGA honours FF initialisation (yosys turns these into
+    // INIT attributes), and the values are chosen so that the writer (bank 1)
+    // and the reader (bank 0) start on different banks.
+    logic [1:0] wr_bank    = 2'd1;      // bank being filled
+    logic [2:0] pub_oh     = 3'b001;    // one-hot bank presented to the reader
+    // Starts at 1: at power-up nothing has been published yet, the reader shows
+    // pub_oh (bank 0) and the writer fills bank 1, so the first rotation (to
+    // bank 2) is already safe.  Without this the very first NES frame would be
+    // dropped, because the first frame boundary can arrive before the reader's
+    // first cy == 0.
+    logic       taken      = 1'b1;      // reader latched since the last publish
+    logic       flip_pend  = 1'b0;      // OSD frame done, publish when safe
+    logic [7:0] flip_skips = 8'd0;      // dropped source frames (see guard below)
+    // 0 until the first frame has been published.  At power-up the reader would
+    // otherwise latch pub_oh (bank 0), which has never been written, and scan
+    // out undefined BRAM.  The flag is held low long enough (2 FF) that the
+    // first visible pixel of the very first output frame is already gated: the
+    // output shows the dark grey border instead of a partly-written picture.
+    logic       published_once = 1'b0;
+
+    // ---- reader-latch handshake (clk_pixel -> clk_nes) ---------------------
+    logic       rd_tgl  = 1'b0;         // toggles once per output frame
+    logic [2:0] rd_sync = 3'b000;       // 3 FF: metastability + edge detect
+    wire  take_evt = rd_sync[2] ^ rd_sync[1];
+
+    // ---- published bank, synchronised into the pixel domain ----------------
+    logic [2:0] pub_s0 = 3'b001, pub_s1 = 3'b001;
+    logic       pubv_s0 = 1'b0, pubv_s1 = 1'b0;   // published_once, synchronised
+
+    // A one-hot value is the only legal encoding of pub_oh; anything else can
+    // only be a metastable mixture sampled during a publication.  Holding the
+    // current bank on such a sample is always safe (see the CDC note above).
+    wire pub_oh_ok = (pub_s1 == 3'b001) || (pub_s1 == 3'b010) ||
+                     (pub_s1 == 3'b100);
+
+    // ---- reader state (clk_pixel) -----------------------------------------
+    logic [1:0] disp_bank = 2'd0;       // bank being scanned out
+    logic [ADDR_W-1:0] disp_base = '0;  // its base address, latched with it
+
+    // PPU raster, one cycle delayed (also used to detect the frame boundary)
     logic [8:0] r_scanline, r_cycle;
+
+    wire ppu_frame_start = (r_scanline == 9'd511) && (scanline == 9'd0);
+    wire osd_flip        = osd_mode && osd_done;
+    wire flip_req        = ppu_frame_start | osd_flip;
+    // Bank the pixels captured on *this* cycle belong to: at the boundary the
+    // first pixel of the new frame already goes to the new bank.
+    wire [1:0] wr_bank_now = (ppu_frame_start && taken) ? bank_next(wr_bank)
+                                                       : wr_bank;
+
+    // port A: capture the PPU raster and advance the publication
     always_ff @(posedge clk_nes) begin
         r_scanline <= scanline;
         r_cycle    <= cycle;
-        we         <= 1'b0;
+
+        // reader-latch handshake
+        rd_sync <= {rd_sync[1:0], rd_tgl};
+        if (take_evt) taken <= 1'b1;
+
+        if (flip_req) begin
+            if (taken) begin
+                pub_oh    <= bank_onehot(wr_bank);
+                wr_bank   <= bank_next(wr_bank);
+                taken     <= 1'b0;
+                flip_pend <= 1'b0;
+                published_once <= 1'b1;
+            end else if (osd_flip) begin
+                // The OSD has finished a frame, so wr_bank holds a complete
+                // picture and nothing else will write it (the NES core is held
+                // in reset in OSD mode).  Publish it as soon as the reader has
+                // taken the previous one - flip_pend is served below.
+                flip_pend <= 1'b1;
+            end else begin
+                // Guard: the reader has not taken the previous publication, so
+                // the bank we would rotate into is the one still on screen.
+                // Rotating would tear, so keep filling the current bank (the
+                // frame just completed is overwritten and dropped) instead.  A
+                // dropped source frame is a 16 ms repeat, which is invisible;
+                // a torn frame is not.
+                //
+                // This only fires when the source frame is *shorter* than the
+                // output frame, i.e. when the writer can publish twice inside one
+                // output frame:
+                //   720p: output 60.606 Hz vs source 60.539 Hz -> never fires
+                //         (sim/tearfix asserts flip_skips == 0)
+                //   480p: output 59.524 Hz vs source 59.720 Hz -> fires about
+                //         once per 5 s (sim/tearfix -DTB_FASTSRC exercises it and
+                //         checks that it stays tear-free)
+                flip_skips <= flip_skips + 8'd1;
+            end
+        end else if (flip_pend && take_evt && ~osd_busy) begin
+            pub_oh    <= bank_onehot(wr_bank);
+            wr_bank   <= bank_next(wr_bank);
+            taken     <= 1'b0;
+            flip_pend <= 1'b0;
+            published_once <= 1'b1;
+        end
+
+        we <= 1'b0;
         if ((r_scanline != scanline || r_cycle != cycle) &&
             scanline < 9'd240 && ~cycle[8]) begin
-            waddr <= {scanline[7:0], cycle[7:0]};
+            waddr <= bank_base(wr_bank_now)
+                     + {{(ADDR_W-16){1'b0}}, scanline[7:0], cycle[7:0]};
             wdata <= color;
             we    <= 1'b1;
         end
     end
 
     // Write-port mux.  In OSD mode the NES write side is idle (core held in
-    // reset), so the menu renderer takes the port over; otherwise the PPU raster
-    // capture writes as before.  Never both, so the BRAM stays a simple dual port.
-    logic [15:0] fb_waddr = osd_mode ? osd_addr  : waddr;
-    logic [5:0]  fb_wdata = osd_mode ? osd_pixel : wdata;
-    logic        fb_we    = osd_mode ? osd_we    : we;
+    // reset), so the menu renderer takes the port over and always draws into
+    // wr_bank - the bank that is not on screen - so a redraw is never visible
+    // half-finished; osd_done then publishes it in one go.
+    logic [ADDR_W-1:0] fb_waddr;
+    logic [5:0]        fb_wdata;
+    logic              fb_we;
+    always_comb begin
+        if (osd_mode) begin
+            fb_waddr = bank_base(wr_bank) + {{(ADDR_W-16){1'b0}}, osd_addr};
+            fb_wdata = osd_pixel;
+            fb_we    = osd_we;
+        end else begin
+            fb_waddr = waddr;
+            fb_wdata = wdata;
+            fb_we    = we;
+        end
+    end
 
     always_ff @(posedge clk_nes)
         if (fb_we) mem[fb_waddr] <= fb_wdata;
 
-    // port B: scan out at the pixel clock
-    always_ff @(posedge clk_pixel)
-        rdata <= mem[raddr];
+    // port B (the raster side of the read port) lives further down, next to the
+    // upscaler that produces its address - see "port B: scan out" below.
 
     // =========================================================================
     // Fractional upscaler: 256x224 -> 640x480
@@ -179,9 +397,38 @@ module nes2hdmi_out (
     logic [9:0]  cy_r;
     logic        active;
 
-    // A 6-bit framebuffer index is enough for the 64-entry NES palette; the
-    // read address includes the 8-line top-overscan skip.
-    assign raddr = {1'b0, yy} * SRC_W + {4'b0, xx} + Y_OFFSET * SRC_W;
+    // A 6-bit framebuffer index is enough for the 64-entry NES palette.  The
+    // address is a byte offset inside the bank plus the latched bank base; the
+    // +8-line term skips the top overscan, exactly as upstream does.
+    logic [15:0] raddr_off;
+    assign raddr_off = (yy * 16'd256) + {8'd0, xx} + 16'd2048;
+    assign raddr     = disp_base + {{(ADDR_W-16){1'b0}}, raddr_off};
+
+    // port B: scan out at the pixel clock.  The published bank is only sampled at
+    // cy == 0, i.e. at the start of the output frame, so the bank cannot change
+    // while a frame is being scanned out and every frame comes from one bank.
+    always_ff @(posedge clk_pixel) begin
+        pub_s0  <= pub_oh;
+        pub_s1  <= pub_s0;
+        pubv_s0 <= published_once;
+        pubv_s1 <= pubv_s0;
+        if (cy == 10'd0) begin
+            // Sample the published bank exactly once per output frame, so the
+            // bank (disp_base) cannot change while the frame is being scanned
+            // out.  Anything that is not exactly one-hot is treated as "no new
+            // publication" and the bank is held: a metastable mixture can only
+            // ever decode to a one-frame-old publication, which is still a
+            // complete frame and still not the bank the writer is filling.
+            if (pub_oh_ok) begin
+                disp_bank <= pub_s1[0] ? 2'd0 : pub_s1[1] ? 2'd1 : 2'd2;
+                disp_base <= bank_base(pub_s1[0] ? 2'd0 : pub_s1[1] ? 2'd1 : 2'd2);
+            end
+            rd_tgl <= ~rd_tgl;          // tell the writer this bank was taken
+        end
+    end
+
+    always_ff @(posedge clk_pixel)
+        rdata <= mem[raddr];
 
     always_ff @(posedge clk_pixel) begin
         logic        active_t;
@@ -274,8 +521,10 @@ module nes2hdmi_out (
 
     logic [23:0] rgb;
     always_ff @(posedge clk_pixel) begin
-        if (active_d[1]) rgb <= NES_PALETTE[rdata];
-        else             rgb <= 24'h303030; // borders: dark grey, like upstream
+        // Until the first frame has been published there is nothing valid in the
+        // framebuffer, so show the border colour rather than undefined BRAM.
+        if (active_d[1] && pubv_s1) rgb <= NES_PALETTE[rdata];
+        else                        rgb <= 24'h303030; // borders: dark grey
     end
 
 `ifdef SIMULATION
