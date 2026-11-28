@@ -714,7 +714,7 @@ wire [7:0] nes_btn = { btns[7], btns[6], btns[5], btns[4], btns[3], btns[2],
 | [docs/porting-notes.md](docs/porting-notes.md) | 移植逐项改动、每个 `PORT PATCH`、PLL 调试全过程、视频通路、bring-up 步骤 |
 | [docs/pending-rtl-patches.md](docs/pending-rtl-patches.md) | 四个补丁的设计+落地记录、每轮构建的 LUT/FF/时钟对比表 |
 | [tools/sweep-results.md](tools/sweep-results.md) | 31 项回归逐项结果、mapper/CHR-RAM 分析、位流 md5 |
-| [docs/images/](docs/images/) | 采集卡/仿真截图（`menu-with-sizes.png`、`hw_title_screen_720p.png`、`loaded-1943.png`、`smb-gameplay.png`…） |
+| [docs/images/](docs/images/) | 采集卡/仿真截图（`menu-768x672.png`（当前构图）、`tear-ab.png` / `scale-240-vs-224.png`（画质问题前后对照）、`loaded-1943.png`、`smb-gameplay.png`…） |
 | [docs/pinout-i9plus.md](docs/pinout-i9plus.md) / [docs/pinout-xi050ab.md](docs/pinout-xi050ab.md) | 引脚表 |
 | [rtl/input/README.md](rtl/input/README.md) | SNES 协议、接线、`tb_pad_input` 自检 |
 | [sim/README.md](sim/README.md) / [sim/{full,sdcard,fat32,osd,sdram,integration}/README.md](sim/) | 各仿真的原理、用法、期望输出 |

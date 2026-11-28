@@ -1,7 +1,8 @@
 # NES 游戏机 on Colorlight i9+ / XI050AB
 
 把一块 **Colorlight i9+ v6.1 核心板（Xilinx Artix-7 `XC7A50T-FGG484-1`）+ 猪蹄板 XI050AB 底板**
-做成一台 NES（FC）主机：HDMI 输出 **1280×720p60** 画面 + 内嵌音频，**USB 键盘操作**（实测），
+做成一台 NES（FC）主机：HDMI 输出 **1280×720p60** 光栅（画面本身是 **768×672、横纵双精确 3 倍**）
++ 内嵌音频，**USB 键盘操作**（实测），
 游戏放 SD 卡里，开机在屏幕上选，选中后载入 **SDRAM 卡带**运行（位流里只留一个兜底 ROM）。
 
 全开源工具链，**不装 Vivado**：
@@ -24,13 +25,17 @@ SNES 手柄和 USB 手柄只有代码/仿真，见下面的状态表。
 
 ## 实测截图
 
-以下均为此板的 HDMI 输出经采集卡抓帧得到（非示意图）：
+以下均为此板的 HDMI 输出经采集卡抓帧得到（非示意图）。
 
-**开机菜单** —— 列出 SD 卡 `/roms/NES/` 下的游戏，右侧是每个文件的大小，方向键选择、Enter 载入：
+> 说明：除第一张外，其余截图拍摄于**本轮画质改修之前**（当时是 960 px 宽画面、深灰边框，
+> 帧缓存还是单缓冲）。现在版本是 **768×672 精确 3 倍、纯黑边框、三缓冲**——画面内容一样，
+> 只是缩放方式、留边和帧缓存结构改了。来龙去脉见「已知限制」第 6 条、
+> [docs/porting-notes.md](docs/porting-notes.md) 4.4 与 [docs/scaling-survey.md](docs/scaling-survey.md)。
+
+**开机菜单** —— 列出 SD 卡 `/roms/NES/` 下的游戏，右侧是每个文件的大小，方向键选择、Enter 载入
+（当前构图：768×672，横纵都精确 3 倍，纯黑边框）：
 
 ![SD 卡游戏菜单（768×672 精确 3 倍构图，纯黑边框）](docs/images/menu-768x672.png)
-
-![SD 卡游戏菜单](docs/images/menu-with-sizes.png)
 
 **超级玛丽 1-1 实际游玩** —— HUD `时间 391` 在倒计时，说明输入与游戏逻辑均正常：
 
@@ -58,7 +63,7 @@ SNES 手柄和 USB 手柄只有代码/仿真，见下面的状态表。
 | **USB 手柄输入** | ⚠️ **未验证**：手柄未能切到 DInput 模式（飞智黑武士 4 Pro 长按 HOME+A 未变成蓝灯），因此 USB HID 手柄这条路一次都没有真正跑过 | 未验证 |
 | **HDMI 音频** | ✅ 实测可听到声音（HDMI 内嵌音频） | **用户实机试听** |
 | 内核正确性 | ✅ blargg `instr_test-v5` 在独立仿真里跑过 | 仿真 |
-| 视频时序 | ✅ 仿真光栅 `cx/cy` 走满 1649/749，帧周期 16.65 ms = 60.1 Hz | 仿真 |
+| 视频时序 | ✅ 仿真光栅 `cx/cy` 走满 1649/749（即 1650×750），帧周期 16.500 ms = 60.606 Hz | 仿真 |
 
 ![NES 标题画面（Verilator 仿真出图，与采集卡实测画面一致）](docs/images/hw_title_screen_720p.png)
 
@@ -106,7 +111,7 @@ SNES 手柄和 USB 手柄只有代码/仿真，见下面的状态表。
 ### 怎么验证的（没有显示器也能自证）
 
 ```bash
-./tools/cap.sh                      # 采集卡抓一帧，打印颜色数（≤2=黑屏，>10=有画面）
+./tools/cap.sh                      # 采集卡抓一帧，打印整帧颜色数（只用来判“有没有信号”）
 ./tools/espkeys.sh press enter 200  # 通过 ESP32-S3 的串口控制台"遥控"按键，无人值守
 tools/sweep_games.sh                # 自动扫全部游戏并写结果表（约 13 分钟）
 ```
@@ -180,7 +185,7 @@ make ROM=~/games/xxx.nes                     # -> build/game.bit（默认 1280x7
 make flash   CABLE=ch347f_jtag               # 写 SPI Flash，掉电保留（推荐）
 make program CABLE=ch347f_jtag               # 只写 SRAM，掉电即失，调试用
 
-make sim                                     # 全设计 Verilator 仿真，出 720p PPM 帧
+make sim                                     # 全设计 Verilator 仿真出 PPM 帧（默认 480p，加 DEFS=-DRES_720P 才是 720p）
 make -C sim run                              # 上游 SDRAM 模型那套仿真（CPU/mapper 回归）
 make lint                                    # verilator 静态检查
 make env-info                                # 工具版本 / 环境变量
@@ -190,7 +195,8 @@ make env-info                                # 工具版本 / 环境变量
 想换兜底画面就 `make ROM=/path/to/xxx.nes`）。
 它现在**只是兜底镜像**：`.nes` 被烧进位流，SD 卡缺失/不可读时自动回退到它。正常玩游戏把
 `.nes` 放到 SD 卡 `/roms/NES/` 下，开机在菜单里选，**换游戏不用重新综合**。只有改 RTL
-才需要重跑综合，**实测 2 分 27 秒**（首次多 ~30 秒生成 chipdb，之后缓存在 `build/chipdb/`）。
+才需要重跑综合，**最近一次完整构建约 4 分钟**（yosys/nextpnr 各约 1.5 分钟、`fpga-as` 约 2 分钟；
+首次多 ~30 秒生成 chipdb，之后缓存在 `build/chipdb/`）。
 
 **编译开关**（`make DEFS="-D..."`）：
 
@@ -200,6 +206,11 @@ make env-info                                # 工具版本 / 环境变量
 | 不加 | 640×480p60，TMDS 位速率只有 1/3 |
 | `-DHDMI_DVI_ONLY` | 纯 DVI 信令（去掉 infoframe/音频），兼容性最强 |
 | `-DCLK_SELFTEST` | 把 `led[0]/led[1]` 换成时钟自检（两个 1 Hz 闪灯对比 25 MHz 参考 vs `clk_nes`） |
+| `-DFILL960` | 画面回退到旧的 960 px 宽窗口（水平 3.75× 非整数、灰边框时代的样子） |
+| `-DFULL224` | 纵向回退到 224 行铺满 720 行（垂直 3.214× 非整数，竖滚细横纹会回来） |
+| `-DOSD_DBG` | 菜单 footer 变成 5 位十六进制诊断（按键向量 / 加载错误码 + 字节数） |
+| `-DAUTO_LOAD` | 菜单出现 3 秒后自动确认第 0 项，无输入跑通整条链路 |
+| `-DDBG_TRACE` | 配 `-DOSD_DBG`：footer 轮播 4 页内部状态（分支/耗时、文件枚举、SD 状态机） |
 
 ## 硬件接线
 
@@ -383,7 +394,8 @@ clk_sdram  164.53 MHz (要求 64.91) PASS
    [docs/scaling-survey.md](docs/scaling-survey.md)。
    帧缓存是**三缓冲**的（每个源帧整块发布，读侧只在帧起点切换），所以源帧率与输出帧率差
    0.067 Hz 不会变成画面撕裂；上游 NESTang 是单缓冲，没有这一条。原理与代价见
-   [docs/porting-notes.md](docs/porting-notes.md) 4.4。
+   [docs/porting-notes.md](docs/porting-notes.md) 4.4（前后对照见
+   [docs/images/tear-ab.png](docs/images/tear-ab.png)、[docs/images/scale-240-vs-224.png](docs/images/scale-240-vs-224.png)）。
 7. **A/B 键位**：SNES **A → NES A**、SNES **B 或 Y → NES B**（键盘侧对应 X/J → A、Z/K → B，
    刻意让左右手各管一个）。要改成别的映射改 `rtl/board/top.v` 的 `nes_btn` 一行。
 8. 上游 `ppu.v` 有个小 bug：关闭渲染时若 `PPUADDR` 停在调色板区，背景色会取错
@@ -430,7 +442,7 @@ mcu/esp32s3_usb_bridge/     ESP32-S3 桥接固件（ESP-IDF + usb_host_hid；CON
 mcu/pico_usb_bridge/        Pico + TinyUSB host 桥接固件（等效备选）
 docs/pinout-*.md            引脚表（XI050AB 底板 / i9+ 核心板）
 docs/pending-rtl-patches.md 四个加固补丁的完整设计与施工记录
-docs/images/                采集卡实测截图（README 里引用的那些）
+docs/images/                截图：采集卡实测 + 画质问题前后对照（撕裂、缩放）
 AGENTS.md                   给"别的 agent"看的复现 / 修改指南（工具链、验证闭环、硬件陷阱）
 LICENSE                     GPLv3 全文
 THIRD-PARTY.md              第三方组件来源与许可证逐项说明
