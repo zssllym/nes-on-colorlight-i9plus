@@ -180,9 +180,9 @@ cd /home/xu/project/fpga_hello && \
 ```
 
 - 产物：`build/game.bit`，**固定 2 192 115 字节**。成功时最后一行是 `built build/game.bit (2192115 bytes)`。
-- 时间预算 **3–8 min**（README 记 2′27″；最近一次 release 构建的产物时间戳 `game.sv2v.v` 10:06 →
-  `yosys.log` 10:08 → `game.fasm` 10:10 → `game.bit` 10:13，即 yosys/nextpnr 各 ~2 min、`fpga-as` ~3 min）。
-  首次构建多 ~30 s 生成 chipdb，之后缓存在 `build/chipdb/`。
+- 时间预算 **约 4 分钟**（最近一次完整构建的产物时间戳 `game.sv2v.v` 23:15:43 → `yosys.log` 23:17:10 →
+  `game.bit` 23:19:28，即 sv2v+ysosys ~1.5 min、nextpnr 与 `fpga-as` 合计 ~2.3 min）。
+  不同机器/负载下波动较大，**按 3–8 min 预算**；首次构建多 ~30 s 生成 chipdb，之后缓存在 `build/chipdb/`。
 - **期望看到的“无害噪声”**：`sv2v` 会打印
   `rtl/vendor/nestang/mappers/JYCompany.sv:201:35: Warning: Number literal 2'b011 exceeds 2 bits`（上游笔误，
   有意保留）；yosys 会打印一堆 `Warning: Yosys has only limited support for tri-state logic`（`cart.sv` 的
@@ -739,8 +739,8 @@ wire [7:0] nes_btn = { btns[7], btns[6], btns[5], btns[4], btns[3], btns[2],
 
 **未核实 / 需要你自己确认**：
 
-- **构建墙钟时间**：README 记 2′27″，最近一次 release 构建的产物时间戳跨约 7 min（含 `fpga-as` ~3 min）；
-  按 3–8 min 预算。首次构建多 ~30 s chipdb。
+- **构建墙钟时间**：README 与 §3.1 记的是约 4 分钟（按产物时间戳 23:15:43→23:19:28）；
+  不同负载下可能到 7–8 min，按 3–8 min 预算。首次构建多 ~30 s chipdb。
 - **`sd_miso` 的上拉没有真正进位流**（fasm 里只有 pad_data 一行 `PULLTYPE.PULLUP`）；XDC 的 `PULLUP` 被忽略。
   遇到 MISO 噪声请按 §7.2 扩展 Makefile 后处理。
 - **SD 卡内容/31 个文件名** 是物理卡上的东西，不在仓库里；换卡后条目数会变（上限 64）。
