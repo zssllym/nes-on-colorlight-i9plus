@@ -181,7 +181,7 @@ cd /home/xu/project/fpga_hello && \
 
 - 产物：`build/game.bit`，**固定 2 192 115 字节**。成功时最后一行是 `built build/game.bit (2192115 bytes)`。
 - 时间预算 **约 4 分钟**（最近一次完整构建的产物时间戳 `game.sv2v.v` 23:15:43 → `yosys.log` 23:17:10 →
-  `game.bit` 23:19:28，即 sv2v+ysosys ~1.5 min、nextpnr 与 `fpga-as` 合计 ~2.3 min）。
+  `game.bit` 23:19:28，即 sv2v + yosys ~1.5 min、nextpnr 与 `fpga-as` 合计 ~2.3 min）。
   不同机器/负载下波动较大，**按 3–8 min 预算**；首次构建多 ~30 s 生成 chipdb，之后缓存在 `build/chipdb/`。
 - **期望看到的“无害噪声”**：`sv2v` 会打印
   `rtl/vendor/nestang/mappers/JYCompany.sv:201:35: Warning: Number literal 2'b011 exceeds 2 bits`（上游笔误，
